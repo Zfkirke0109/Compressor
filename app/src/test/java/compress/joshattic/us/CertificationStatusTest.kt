@@ -63,7 +63,7 @@ class CertificationStatusTest {
         assertEquals(CertificationStatus.SCORED, CertificationStatus.forOutcome(scored))
         assertEquals(
             CertificationStatus.UNAVAILABLE,
-            CertificationStatus.forOutcome(PairScoreOutcome.Unavailable)
+            CertificationStatus.forOutcome(PairScoreOutcome.Unavailable())
         )
         assertEquals(
             CertificationStatus.MISALIGNED,
@@ -73,7 +73,7 @@ class CertificationStatusTest {
         // while "unavailable" is merely absent evidence, and they drive different decisions.
         val all = setOf(
             CertificationStatus.forOutcome(scored),
-            CertificationStatus.forOutcome(PairScoreOutcome.Unavailable),
+            CertificationStatus.forOutcome(PairScoreOutcome.Unavailable()),
             CertificationStatus.forOutcome(PairScoreOutcome.MisalignmentRejected(null))
         )
         assertEquals(3, all.size)

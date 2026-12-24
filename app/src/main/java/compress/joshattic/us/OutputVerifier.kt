@@ -51,7 +51,9 @@ object OutputVerifier {
         val hdrStaticInfoDigest: String? = null,
         val hdr10PlusInfoDigest: String? = null,
         val videoProfile: Int? = null,
-        val extractedContentTracks: List<ContentTrack>? = null
+        val extractedContentTracks: List<ContentTrack>? = null,
+        /** Null when the reader exposes none, which every player takes as square. */
+        val pixelShape: PixelShape? = null
     ) {
         val contentTracks: List<ContentTrack>
             get() = extractedContentTracks ?: listOfNotNull(ContentTrack.from(videoCodec), ContentTrack.from(audioCodec))
@@ -121,12 +123,18 @@ object OutputVerifier {
         modeLabel: String,
         privacyMode: MetadataPrivacyMode,
         pixelProvenVideoBitrateFloor: Int? = null,
-        cancellationCheck: () -> Unit = {}
+        cancellationCheck: () -> Unit = {},
+        /**
+         * How the source declares its picture as the encode read it (ExportInputProbe). The platform
+         * reads a pixel shape only from the container, and a source can carry it in the stream alone.
+         */
+        encodedFrom: SourcePixels? = null
     ): VerificationInput {
         cancellationCheck()
         val rawOutputProbe = readFileProbe(outputFile)
-        val sourceTracks = probeTracks(context, source.sourceUri)
-        val outputTracks = readTrackProbe(outputFile.absolutePath)
+        val sourceTracks = probeTracks(context, source.sourceUri).let { it.copy(pixelShape = it.pixelShape ?: encodedFrom?.shape) }
+        // The finished file's own box, which is what a player goes by.
+        val outputTracks = readTrackProbe(outputFile.absolutePath).let { it.copy(pixelShape = readPixelShape(outputFile) ?: it.pixelShape) }
         val outputProbe = rawOutputProbe.copy(fps = playbackFrameRate(outputTracks.videoFrameRate, rawOutputProbe.fps) ?: 0f)
         val outputMetadata = runCatching {
             VideoMetadataPreserver.capture(context, Uri.fromFile(outputFile))
@@ -277,6 +285,11 @@ object OutputVerifier {
             sourceRotationDegrees = input.sourceMetadata.rotationDegrees,
             outputRotationDegrees = input.outputFileProbe.rotationDegrees
         )
+        val outputPixelShape = input.outputTrackProbe.pixelShape ?: PixelShape.SQUARE
+        val expectedPixelShape = SourcePixels(
+            input.sourceTrackProbe.pixelShape ?: PixelShape.SQUARE, input.sourceMetadata.rotationDegrees ?: 0
+        ).shapeIn(input.outputFileProbe.rotationDegrees ?: 0)
+        val pixelShapeMatches = outputPixelShape.drawsLike(expectedPixelShape)
         val locationDetected = input.embeddedLocationDetected == true || input.outputMetadata.hasLocation || input.outputMetadata.hasRawLocation
         val locationRemovalPass = !input.privacyMode.removeLocation || (input.embeddedLocationDetected == false && !locationDetected)
         val locationMatches = when {
@@ -443,6 +456,7 @@ object OutputVerifier {
             standardMatches = standardMatches,
             rangeMatches = rangeMatches,
             rotationMatches = rotationMatches,
+            pixelShapeMatches = pixelShapeMatches,
             locationMatches = locationMatches,
             mediaStoreDateMatches = mediaStoreDateMatches,
             mp4DateMatches = mp4DateMatches,
@@ -491,6 +505,7 @@ object OutputVerifier {
             !durationsKnown && lossy -> "source duration could not be verified"
             mismatchedTrackDuration != null -> "output $mismatchedTrackDuration track duration differs from the source (possible truncation)"
             !durationMatches -> "output duration differs from the source (possible truncation)"
+            !pixelShapeMatches -> "the picture would be drawn in other proportions than the source (pixel shape $outputPixelShape instead of $expectedPixelShape)"
             !contentTracksMatch -> "audio, video or subtitle track count could not be preserved or verified (source=$sourceTrackCounts, output=$outputTrackCounts)"
             input.mode == BatchQualityMode.HIGH_QUALITY && !videoMatches -> "High Quality output could not be verified at the source display resolution"
             !lossy && !frameCountMatches -> "complete video timeline not verified: ${input.videoTimeline?.reason ?: "frame count or timeline evidence unavailable"}"
@@ -532,7 +547,9 @@ object OutputVerifier {
         return OutputVerificationReport(
             verdict = verdict,
             playability = if (playable) "opens" else "failed",
-            video = "${dimensionLabel(input.source.width, input.source.height)} -> ${dimensionLabel(input.outputFileProbe.width, input.outputFileProbe.height)} ${statusSuffix(videoMatches)}",
+            video = "${dimensionLabel(input.source.width, input.source.height)} -> ${dimensionLabel(input.outputFileProbe.width, input.outputFileProbe.height)}" +
+                (if (expectedPixelShape.isSquare && outputPixelShape.isSquare) "" else " (pixel shape $expectedPixelShape -> $outputPixelShape)") +
+                " ${statusSuffix(videoMatches && pixelShapeMatches)}",
             fps = OutputVerificationFormatter.transition(
                 fpsLabel(fpsSourceShown),
                 fpsLabel(fpsOutputShown),
@@ -658,6 +675,10 @@ object OutputVerifier {
         }
     }
 
+    private fun readPixelShape(file: File): PixelShape? = runCatching {
+        java.io.FileInputStream(file).channel.use(Mp4PixelShape::read)?.shape
+    }.getOrNull()
+
     // METADATA_KEY_VIDEO_FRAME_COUNT is available on API 28+; 0 means "not exposed".
     private fun readFrameCount(retriever: MediaMetadataRetriever): Int {
         if (android.os.Build.VERSION.SDK_INT < 28) return 0
@@ -719,6 +740,7 @@ object OutputVerifier {
         var hdrStaticInfoDigest: String? = null
         var hdr10PlusInfoDigest: String? = null
         var videoProfile: Int? = null
+        var pixelShape: PixelShape? = null
         val contentTracks = mutableListOf<ContentTrack>()
 
         for (i in 0 until extractor.trackCount) {
@@ -736,6 +758,10 @@ object OutputVerifier {
                     colorStandard = format.intOrNull(MediaFormat.KEY_COLOR_STANDARD) ?: colorStandard
                     colorRange = format.intOrNull(MediaFormat.KEY_COLOR_RANGE) ?: colorRange
                     videoProfile = format.intOrNull(MediaFormat.KEY_PROFILE) ?: videoProfile
+                    pixelShape = pixelShape ?: PixelShape.of(
+                        format.intOrNull(MediaFormat.KEY_PIXEL_ASPECT_RATIO_WIDTH) ?: 0,
+                        format.intOrNull(MediaFormat.KEY_PIXEL_ASPECT_RATIO_HEIGHT) ?: 0
+                    )
                     hdrStaticInfoDigest =
                         format.byteBufferDigest(MediaFormat.KEY_HDR_STATIC_INFO) ?: hdrStaticInfoDigest
                     hdr10PlusInfoDigest =
@@ -765,7 +791,8 @@ object OutputVerifier {
             hdrStaticInfoDigest = hdrStaticInfoDigest,
             hdr10PlusInfoDigest = hdr10PlusInfoDigest,
             videoProfile = videoProfile,
-            extractedContentTracks = contentTracks
+            extractedContentTracks = contentTracks,
+            pixelShape = pixelShape
         )
     }
 

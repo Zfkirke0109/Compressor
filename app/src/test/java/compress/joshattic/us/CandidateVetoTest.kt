@@ -42,7 +42,7 @@ class CandidateVetoTest {
     fun theOutcomeARefusedCandidateIsGivenIsAcceptedOnNoBasis() {
         // A refused candidate is not scored: certification is handed "unavailable" in its place.
         for (basis in CertificationGate.Basis.entries) for (used in listOf(0.70, 0.75, 0.90, 0.97)) {
-            val verdict = CertificationGate.evaluate(basis, usedRatio = used, defaultRatio = 0.90, outcome = PairScoreOutcome.Unavailable)
+            val verdict = CertificationGate.evaluate(basis, usedRatio = used, defaultRatio = 0.90, outcome = PairScoreOutcome.Unavailable())
             assertFalse("$basis at $used accepted an unscored candidate", verdict.accepted)
             assertFalse("$basis at $used called an unscored candidate pixel-certified", verdict.pixelCertified)
             assertEquals(CertificationDecision.UNAVAILABLE, verdict.decision)

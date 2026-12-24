@@ -40,6 +40,8 @@ data class VerificationChecks(
     val standardMatches: Boolean,
     val rangeMatches: Boolean,
     val rotationMatches: Boolean,
+    /** The output's pixels are drawn in the source's shape, so the picture keeps its proportions. */
+    val pixelShapeMatches: Boolean,
     val locationMatches: Boolean,
     val mediaStoreDateMatches: Boolean,
     val mp4DateMatches: Boolean,
@@ -58,7 +60,7 @@ data class VerificationChecks(
                 "playable", "contentTracksMatch", "locationRemovalPass", "criticalFieldsComplete", "durationMatches", "frameCountMatches",
                 "videoMatches", "fpsMatches", "hdrMatches", "standardMatches", "rangeMatches",
                 "audioCodecMatches", "audioShapeMatches", "audioBitratePass", "rotationMatches",
-                "locationMatches", "mediaStoreDateMatches", "mp4DateMatches"
+                "pixelShapeMatches", "locationMatches", "mediaStoreDateMatches", "mp4DateMatches"
             )
         ),
         PERCEPTUAL_LOSSLESS(
@@ -76,9 +78,10 @@ data class VerificationChecks(
 
         /**
          * Lossy encoding can change codecs, frame rate and raster. It still needs a playable
-         * output of the same duration that retains the source's audio, video and subtitle tracks.
+         * output of the same duration that retains the source's audio, video and subtitle tracks,
+         * drawn in the source's proportions.
          */
-        LOSSY(listOf("playable", "contentTracksMatch", "locationRemovalPass", "durationMatches")),
+        LOSSY(listOf("playable", "contentTracksMatch", "locationRemovalPass", "durationMatches", "pixelShapeMatches")),
         /** An encoder format fallback may change the coded orientation, but HQ keeps the display resolution. */
         HIGH_QUALITY(LOSSY.names + "videoMatches");
     }
@@ -100,6 +103,7 @@ data class VerificationChecks(
         "standardMatches" -> standardMatches
         "rangeMatches" -> rangeMatches
         "rotationMatches" -> rotationMatches
+        "pixelShapeMatches" -> pixelShapeMatches
         "locationMatches" -> locationMatches
         "mediaStoreDateMatches" -> mediaStoreDateMatches
         "mp4DateMatches" -> mp4DateMatches

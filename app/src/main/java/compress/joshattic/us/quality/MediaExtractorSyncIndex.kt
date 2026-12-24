@@ -16,7 +16,13 @@ import java.io.Closeable
  */
 class MediaExtractorSyncIndex private constructor(
     private val extractor: MediaExtractor,
-    private val durationUs: Long
+    private val durationUs: Long,
+    override val declaredDurationUs: Long?,
+    /** The later of the track's and the file's length: a seek there lands on the last keyframe. */
+    private val fileEndUs: Long,
+    /** As stored, before any rotation. 0 when the track does not say. */
+    val width: Int,
+    val height: Int
 ) : ProbeWindowPlanner.SyncSampleIndex, Closeable {
 
     override fun previousSyncUs(targetUs: Long): Long? = seek(targetUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
@@ -40,6 +46,23 @@ class MediaExtractorSyncIndex private constructor(
         }
         return gaps
     }
+
+    /**
+     * The last frame's time, read from the last keyframe on. A track that goes on for more frames
+     * than [TAIL_SAMPLES] after it has a long group of pictures, not an early end, and answers null.
+     */
+    override fun pictureEndUs(): Long? = runCatching {
+        extractor.seekTo(fileEndUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+        var lastUs = extractor.sampleTime
+        if (lastUs < 0L) return null
+        var samples = 1
+        while (extractor.advance()) {
+            if (++samples > TAIL_SAMPLES) return null
+            // In decoding order: the last sample need not be the last one shown.
+            lastUs = maxOf(lastUs, extractor.sampleTime)
+        }
+        lastUs
+    }.getOrNull()
 
     private fun seek(targetUs: Long, mode: Int): Long? = runCatching {
         extractor.seekTo(seekTargetUs(targetUs, durationUs), mode)
@@ -125,6 +148,9 @@ class MediaExtractorSyncIndex private constructor(
     }
 
     companion object {
+        /** Sixteen seconds at 60 frames a second. */
+        private const val TAIL_SAMPLES = 1_000
+
         /**
          * Where to seek for [targetUs]. The track's duration only bounds the target when it is
          * known: a track without KEY_DURATION (fragmented MP4 from screen recorders, some
@@ -144,18 +170,23 @@ class MediaExtractorSyncIndex private constructor(
                 extractor.setDataSource(context, uri, null)
                 var track = -1
                 var durationUs = 0L
+                var width = 0
+                var height = 0
                 for (i in 0 until extractor.trackCount) {
                     val f = extractor.getTrackFormat(i)
                     if (f.getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true) {
                         track = i
                         durationUs = if (f.containsKey(MediaFormat.KEY_DURATION)) f.getLong(MediaFormat.KEY_DURATION) else 0L
+                        width = if (f.containsKey(MediaFormat.KEY_WIDTH)) f.getInteger(MediaFormat.KEY_WIDTH) else 0
+                        height = if (f.containsKey(MediaFormat.KEY_HEIGHT)) f.getInteger(MediaFormat.KEY_HEIGHT) else 0
                         break
                     }
                 }
                 if (track < 0) error("no video track")
+                val declaredUs = durationUs.takeIf { it > 0L }
                 if (durationUs <= 0L) durationUs = fallbackDurationUs.coerceAtLeast(0L)
                 extractor.selectTrack(track)
-                MediaExtractorSyncIndex(extractor, durationUs)
+                MediaExtractorSyncIndex(extractor, durationUs, declaredUs, maxOf(durationUs, fallbackDurationUs), width, height)
             }.getOrElse {
                 runCatching { extractor.release() }
                 null

@@ -65,6 +65,7 @@ import compress.joshattic.us.quality.SizeGateEvidence
 import compress.joshattic.us.quality.withSizeViableAlternative
 import compress.joshattic.us.quality.scoredWindows
 import compress.joshattic.us.quality.PairScoreOutcome
+import compress.joshattic.us.quality.missingBecause
 import compress.joshattic.us.quality.SaferRungRetry
 import compress.joshattic.us.quality.PerceptualQualityProber
 import compress.joshattic.us.quality.PerceptualCodecFallbackPolicy
@@ -661,7 +662,10 @@ class BatchCompressorViewModel internal constructor(
         val configDelta: EncoderConfigDelta? = null,
         // ExportResult.videoFrameCount: how many video frames Media3 says it wrote. Recorded so a
         // timeline failure can tell a frame Media3 never produced from one lost after it (TimelineLocalization).
-        val media3VideoFrameCount: Int? = null
+        val media3VideoFrameCount: Int? = null,
+        // How the source declares its picture. The encode was made on the source's own pixel grid
+        // (ExportInputProbe), so the finished file has to say what shape those pixels are.
+        val sourcePixels: SourcePixels? = null
     )
 
     fun refreshShizukuStatus(context: Context) {
@@ -2437,6 +2441,8 @@ class BatchCompressorViewModel internal constructor(
                 s.phases.detail("Finalizing: writing the source's metadata into the output…")
                 withContext(Dispatchers.IO) {
                     val remuxContext = currentCoroutineContext()
+                    // Before the metadata remux, which copies what this file declares.
+                    restorePixelShape(item, attempt)
                     Mp4MetadataRemuxer.remuxWithSourceMetadata(
                         context,
                         attempt.file,
@@ -2491,6 +2497,21 @@ class BatchCompressorViewModel internal constructor(
             )
         )
         return true
+    }
+
+    /**
+     * Writes a source's non-square pixel shape into its encode ([Mp4PixelShape]). Nothing to do for
+     * nearly every video. A shape that could not be written leaves the file declaring square
+     * pixels, and the verifier refuses it for that.
+     */
+    private fun restorePixelShape(item: BatchVideoItem, attempt: EncodeAttemptResult) {
+        val source = attempt.sourcePixels?.takeUnless { it.shape.isSquare } ?: return
+        val written = Mp4PixelShape.restore(attempt.file, source)
+        DiagLog.i(
+            "CompressorEncoderPlan",
+            "pixel shape; job=${diagnosticJobId(item)}; source=${source.shape}; sourceRotation=${source.rotationDegrees}; " +
+                "encoded on the source's own pixel grid; written=${written ?: "failed"}"
+        )
     }
 
     /**
@@ -2817,7 +2838,8 @@ class BatchCompressorViewModel internal constructor(
             OutputVerifier.captureInput(
                 context, item, firstCandidate, s.effectiveQuality.label, run.privacyMode,
                 pixelProvenVideoBitrateFloor = pixelProvenVerifierFloor,
-                cancellationCheck = { ioContext.ensureActive() }
+                cancellationCheck = { ioContext.ensureActive() },
+                encodedFrom = s.encodeAttempt?.sourcePixels
             )
         }
         val corrected = repairContainer(s, firstCandidate, verificationInput)
@@ -2919,13 +2941,15 @@ class BatchCompressorViewModel internal constructor(
                             "accepted" to false,
                             "pixelCertified" to false,
                             "configId" to s.ledger.current?.configId,
-                            "plannedWindows" to (recoveryOutcome as? PairScoreOutcome.Incomplete)?.plannedWindows
+                            "plannedWindows" to (recoveryOutcome as? PairScoreOutcome.Incomplete)?.plannedWindows,
+                            "missingBecause" to recoveryOutcome.missingBecause
                         ) + StageEvent.windowFields("cert", recoveryScores)
                     )
                 )
                 DiagLog.i(
                     "CompressorProbe",
-                    "floor recovery; job=${diagnosticJobId(item)}; certification $cause; fallback proceeds"
+                    "floor recovery; job=${diagnosticJobId(item)}; certification $cause" +
+                        (recoveryOutcome.missingBecause?.let { " ($it)" } ?: "") + "; fallback proceeds"
                 )
             }
         }
@@ -3020,7 +3044,8 @@ class BatchCompressorViewModel internal constructor(
                 val repairedInput = OutputVerifier.captureInput(
                     context, item, remux.outputFile, s.effectiveQuality.label, run.privacyMode,
                     pixelProvenVideoBitrateFloor = input.pixelProvenVideoBitrateFloor,
-                    cancellationCheck = { ioContext.ensureActive() }
+                    cancellationCheck = { ioContext.ensureActive() },
+                    encodedFrom = s.encodeAttempt?.sourcePixels
                 )
                 val report = OutputVerifier.verify(repairedInput)
                 if (repairedInput.outputSize in 1 until item.originalSize &&
@@ -3110,7 +3135,7 @@ class BatchCompressorViewModel internal constructor(
         // and CandidateVeto.stands keeps a veto from ever standing in for a pass.
         val vetoReason = candidateVeto.reject(s.ledger.currentIndex, perceptualPlan.targetRatio)
         s.injectedRejection = vetoReason
-        val certOutcome = if (vetoReason != null || !perceptualPlan.pixelCertifiable) PairScoreOutcome.Unavailable else
+        val certOutcome = if (vetoReason != null || !perceptualPlan.pixelCertifiable) PairScoreOutcome.Unavailable() else
             s.floorRecoveryCertScores?.let { PairScoreOutcome.Scored(it) }
             ?: qualityProber.certify(
                 item.sourceUri, outputFile, item.durationMs, item.originalFps.toDouble(),
@@ -3147,6 +3172,7 @@ class BatchCompressorViewModel internal constructor(
             "certification; job=${diagnosticJobId(item)}; usedRatio=${perceptualPlan.targetRatio}; " +
                 "windows=${certScores?.size ?: 0}; pass=$certOk; decision=${if (vetoReason != null) CandidateVeto.WIRE else decision.wire}; " +
                 "scores=${certScores?.joinToString { "%.1f/%.1f/%.1f".format(java.util.Locale.US, it.mean, it.p5, it.min) } ?: "unmeasured"}" +
+                (certOutcome.missingBecause?.let { "; missingBecause=$it" } ?: "") +
                 (vetoReason?.let { "; refused by a test's candidate veto: $it" } ?: "")
         )
         run.diagnostics.stage(
@@ -3170,7 +3196,8 @@ class BatchCompressorViewModel internal constructor(
                     "probeRungId" to perceptualPlan.probeRungId,
                     "configId" to s.ledger.current?.configId,
                     "shadowV1" to shadow.reason,
-                    "plannedWindows" to (certOutcome as? PairScoreOutcome.Incomplete)?.plannedWindows
+                    "plannedWindows" to (certOutcome as? PairScoreOutcome.Incomplete)?.plannedWindows,
+                    "missingBecause" to certOutcome.missingBecause
                 ) + StageEvent.windowFields("cert", certScores) +
                     (vetoReason?.let { mapOf("injectedRejection" to it) } ?: emptyMap())
             )
@@ -3183,6 +3210,7 @@ class BatchCompressorViewModel internal constructor(
         // kept (the plan needed pixel proof and did not get it), but it is not labelled "would
         // visibly lose quality" and the learning engine is not told anything.
         val certMeasured = decision.isMeasuredNegative
+        val because = certOutcome.missingBecause?.let { " ($it)" }.orEmpty()
         val certReason = when {
             vetoReason != null ->
                 "candidate refused by an instrumented test before pixel certification ($vetoReason); nothing was measured"
@@ -3196,11 +3224,11 @@ class BatchCompressorViewModel internal constructor(
             decision == CertificationDecision.PARTIAL ->
                 "pixel certification incomplete: ${certScores?.size ?: 0} of " +
                     "${(certOutcome as? PairScoreOutcome.Incomplete)?.plannedWindows ?: 0} windows scored and passed, " +
-                    "the rest produced no evidence, and this encode needs measured proof"
+                    "the rest produced no evidence$because, and this encode needs measured proof"
             certScores == null && perceptualPlan.requiresMeasuredCertification ->
-                "pixel certification could not measure this output, and this plan needs measured proof"
+                "pixel certification could not measure this output$because, and this plan needs measured proof"
             certScores == null ->
-                "pixel certification could not measure this output, and a Perceptually " +
+                "pixel certification could not measure this output$because, and a Perceptually " +
                     "Lossless re-encode needs measured proof"
             else ->
                 "pixel certification failed (sampled VMAF below thresholds)"
@@ -5059,7 +5087,8 @@ class BatchCompressorViewModel internal constructor(
                                     },
                                     audioEncoderName = exportResult.audioEncoderName,
                                     configDelta = configDelta,
-                                    media3VideoFrameCount = exportResult.videoFrameCount
+                                    media3VideoFrameCount = exportResult.videoFrameCount,
+                                    sourcePixels = inputProbe.sourcePixels
                                 )
                             )
                         }

@@ -84,7 +84,7 @@ object KeepOriginalMessages {
         probedRatios.isEmpty() && pixelCertifiableBlockReason != null ->
             "Basis: heuristic. This file cannot be pixel-measured on this device: ${describeBlock(pixelCertifiableBlockReason)}."
         probedRatios.isEmpty() ->
-            "Basis: heuristic. This file was not pixel-measured (no probe ran)."
+            "Basis: heuristic. This file was not pixel-measured (${probeDetail?.let(::shorten) ?: "no probe ran"})."
         else ->
             "Basis: heuristic. Probes at ${probedRatios.joinToString(", ") { "%.2f".format(java.util.Locale.US, it) }} " +
                 "produced no measurement that could decide it" +
@@ -109,11 +109,14 @@ object KeepOriginalMessages {
         else -> blockReason
     }
 
+    /** Long enough for one cause told in full. */
+    private const val MAX_DETAIL = 220
+
     private fun mb(bytes: Long) = String.format(Locale.US, "%,.1f MB", bytes / 1e6)
 
     private fun shorten(detail: String): String {
         val cut = detail.indexOf(" — ")
         val head = if (cut > 0) detail.substring(0, cut) else detail
-        return if (head.length > 140) head.substring(0, 137) + "..." else head
+        return if (head.length > MAX_DETAIL) head.substring(0, MAX_DETAIL - 3) + "..." else head
     }
 }

@@ -10,7 +10,7 @@ import org.junit.Test
 class ScientificEvidenceSafetyTest {
     @Test fun absentPixelsCannotAuthorizeAPlTranscodeAtAnyRatio() {
         for (basis in CertificationGate.Basis.values()) for (ratio in listOf(0.85, 0.90, 0.97)) {
-            assertFalse("$basis / $ratio", CertificationGate.evaluate(basis, ratio, 0.90, PairScoreOutcome.Unavailable).accepted)
+            assertFalse("$basis / $ratio", CertificationGate.evaluate(basis, ratio, 0.90, PairScoreOutcome.Unavailable()).accepted)
         }
     }
 

@@ -17,7 +17,7 @@ class VerificationChecksTest {
         frameCountMatches = true, videoMatches = true, fpsMatches = true,
         videoCodecMatches = true, audioCodecMatches = true, audioShapeMatches = true,
         audioBitratePass = true, hdrMatches = true, standardMatches = true,
-        rangeMatches = true, rotationMatches = true, locationMatches = true,
+        rangeMatches = true, rotationMatches = true, pixelShapeMatches = true, locationMatches = true,
         mediaStoreDateMatches = true, mp4DateMatches = true, videoBitratePass = true
     )
 
@@ -42,7 +42,7 @@ class VerificationChecksTest {
                 frameCountMatches = b(), videoMatches = b(), fpsMatches = b(),
                 videoCodecMatches = b(), audioCodecMatches = b(), audioShapeMatches = b(),
                 audioBitratePass = b(), hdrMatches = b(), standardMatches = b(),
-                rangeMatches = b(), rotationMatches = b(), locationMatches = b(),
+                rangeMatches = b(), rotationMatches = b(), pixelShapeMatches = b(), locationMatches = b(),
                 mediaStoreDateMatches = b(), mp4DateMatches = b(), videoBitratePass = b()
             )
             VerificationChecks.Scope.entries.forEach { scope ->
@@ -84,7 +84,7 @@ class VerificationChecksTest {
                 frameCountMatches = b(), videoMatches = b(), fpsMatches = b(),
                 videoCodecMatches = b(), audioCodecMatches = b(), audioShapeMatches = b(),
                 audioBitratePass = b(), hdrMatches = b(), standardMatches = b(),
-                rangeMatches = b(), rotationMatches = b(), locationMatches = b(),
+                rangeMatches = b(), rotationMatches = b(), pixelShapeMatches = b(), locationMatches = b(),
                 mediaStoreDateMatches = b(), mp4DateMatches = b(), videoBitratePass = b()
             )
             val notHolding = c.toString().removePrefix("VerificationChecks(").removeSuffix(")").split(", ")

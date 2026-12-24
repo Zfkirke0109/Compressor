@@ -78,7 +78,7 @@ object CertificationStatus {
         is PairScoreOutcome.Scored ->
             if (CertificationDecision.of(outcome) == CertificationDecision.INSUFFICIENT_EVIDENCE) SCORED_INSUFFICIENT else SCORED
         is PairScoreOutcome.Incomplete -> SCORED_PARTIAL
-        PairScoreOutcome.Unavailable -> UNAVAILABLE
+        is PairScoreOutcome.Unavailable -> UNAVAILABLE
         is PairScoreOutcome.MisalignmentRejected -> MISALIGNED
     }
 
@@ -92,7 +92,7 @@ object CertificationStatus {
             if (CertificationDecision.of(outcome) == CertificationDecision.INSUFFICIENT_EVIDENCE) RECOVERY_INSUFFICIENT else RECOVERY_SCORED_FAILED
         is PairScoreOutcome.Incomplete ->
             if (CertificationDecision.of(outcome) == CertificationDecision.MEASURED_FAILURE) RECOVERY_SCORED_FAILED else RECOVERY_PARTIAL
-        PairScoreOutcome.Unavailable -> RECOVERY_UNAVAILABLE
+        is PairScoreOutcome.Unavailable -> RECOVERY_UNAVAILABLE
         is PairScoreOutcome.MisalignmentRejected -> RECOVERY_MISALIGNED
     }
 

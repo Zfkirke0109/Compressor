@@ -66,12 +66,12 @@ class ExhaustivePerceptualLosslessPolicyTest {
     @Test
     fun anOverturnedGateIsNeverCertifiedOnStructureAlone() {
         // Every PL basis now requires complete passing pixels, including default-ratio plans.
-        assertFalse(ExhaustivePerceptualLosslessPolicy.measuredCertificationPasses(PairScoreOutcome.Unavailable))
+        assertFalse(ExhaustivePerceptualLosslessPolicy.measuredCertificationPasses(PairScoreOutcome.Unavailable()))
         assertFalse(
             ExhaustivePerceptualLosslessPolicy.measuredCertificationPasses(PairScoreOutcome.MisalignmentRejected(null))
         )
         assertFalse(
-            QualityProbePolicy.certificationOutcomePasses(0.97, 0.9, PairScoreOutcome.Unavailable)
+            QualityProbePolicy.certificationOutcomePasses(0.97, 0.9, PairScoreOutcome.Unavailable())
         )
     }
 

@@ -114,6 +114,10 @@ internal object Media3Host {
         /** Samples to drop at the start and at the end, as Media3 derives them from an audio edit list; -1 without one. */
         val encoderDelay: Int get() = fields.getValue("encoderDelay") as Int
         val encoderPadding: Int get() = fields.getValue("encoderPadding") as Int
+        /** How wide a pixel is drawn for its height. */
+        val pixelRatio: Float get() = fields.getValue("pixelRatio") as Float
+        /** The coded picture, as "1440x720". */
+        val size: String get() = fields.getValue("size") as String
     }
 
     /** The video and audio tracks of [file], keyed "video" and "audio". */
