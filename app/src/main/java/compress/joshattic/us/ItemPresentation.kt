@@ -193,10 +193,14 @@ object SizeText {
         return "${bytes(item.originalSize)} → ${bytes(item.outputSize)}, $change$note"
     }
 
-    /** What became of a re-encode that was finished, or not, and then not used. */
+    /**
+     * What became of a re-encode that was finished, or not, and then not used. A copy that is not
+     * smaller is ruled out by that alone; [reason], whatever else was wrong, stays in the record.
+     */
     fun discardedCopy(sourceBytes: Long, copyBytes: Long?, reason: String): String =
         if (copyBytes != null && copyBytes > 0L) {
-            "A finished copy of ${bytes(copyBytes)} (${difference(sourceBytes, copyBytes)}) was discarded: $reason."
+            val why = if (sourceBytes in 1..copyBytes) "it is not smaller than the original" else reason
+            "A finished copy of ${bytes(copyBytes)} (${difference(sourceBytes, copyBytes)}) was discarded: $why."
         } else {
             "The re-encode could not be used: $reason."
         }

@@ -173,6 +173,8 @@ data class BatchTerminalInput(
      * simply not accepted.
      */
     val retainedAfterFailedAttempt: Boolean = false,
+    /** With [retainedAfterFailedAttempt]: the size of the finished copy that was discarded; null when none was finished. */
+    val discardedCopyBytes: Long? = null,
     /**
      * Set when the plan kept the original up front and no measurement of this file was behind it:
      * neither a size prediction at a measured ratio, nor the learned latch. Whatever heuristic
@@ -195,6 +197,14 @@ data class BatchTerminalInput(
     val strictlySmaller: Boolean
         get() = sourceSize > 0L && outputSize in 1 until sourceSize
 
+    /**
+     * A finished copy that is no smaller than its source is ruled out by that alone, so that is
+     * what the outcome says, whatever else was wrong with it. Four short clips in the December 8
+     * run read "could not be verified" for copies larger than the originals.
+     */
+    val discardedCopyNotSmaller: Boolean
+        get() = sourceSize > 0L && (discardedCopyBytes ?: 0L) >= sourceSize
+
     companion object {
         const val MIN_MEANINGFUL_SAVINGS = 0.03
     }
@@ -213,6 +223,8 @@ object BatchTerminalClassifier {
         if (input.retainedOriginalNoOutput) {
             return when {
                 !input.verified -> BatchTerminalResult.OUTPUT_VALIDATION_FAILED
+                input.retainedAfterFailedAttempt && !input.encoderFailed && input.discardedCopyNotSmaller ->
+                    BatchTerminalResult.TRANSCODED_NOT_MEANINGFULLY_SMALLER
                 // Same terminal the full stream-copy fallback produced for these cases. Only the
                 // wasted copy is gone.
                 input.retainedAfterFailedAttempt || input.encoderFailed -> BatchTerminalResult.UNEXPECTED_REMUX

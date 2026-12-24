@@ -226,11 +226,19 @@ Audio is never covered by the video gate.
   none of them.
 - **Identical includes the configuration (decided November 12).** The comparison covers every
   packet, its time against the video, and the decoder configuration the platform reads, encoder
-  delay and end padding included. A copy that differs only in end padding, which Media3's muxer
-  can write for a copied AAC track, is still a difference and does not pass; there is no
-  tolerance. The batch rewrites such a file once with the platform's muxer, as it does to restore
-  a first video timestamp, and judges the result by this same rule (`CandidateContainerRepair`;
-  `docs/DEVICE_VALIDATION.md` §8).
+  delay and end padding included. A copy that differs only in end padding, which both muxers can
+  write for a copied AAC track, is still a difference and does not pass; there is no tolerance.
+  The source's value is written into such a file instead (`AudioEndPadding`), and the result is
+  judged by this same rule (`docs/DEVICE_VALIDATION.md` §8).
+- **Every packet of the source has to reach the encode (December 8 run).** A sound track says in an
+  edit list which part of it is played. When that part ends up to a millisecond past the track's own
+  end, which is how muxers that round to whole milliseconds write it, Media3 drops the packets the
+  decoder needs before the start. Two large files lost two packets each that way, in every run, and
+  their finished encodes with them. The app now shows Media3 the longest length it accepts
+  (`Mp4AudioEdit.forMedia3`); the source file is not touched.
+- **The comparison may take as long as the sound is long.** It used to stop after 30 seconds, which
+  a 25 minute file on a warm phone exceeds, and an unfinished comparison proves nothing. It now
+  stops after a quarter of the track's length, and never before a minute (`TrackReadLimit`).
 
 ## 4. Validating the definition: a 2AFC / ABX procedure
 

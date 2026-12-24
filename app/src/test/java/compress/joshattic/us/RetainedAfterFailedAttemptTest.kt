@@ -8,7 +8,7 @@ import org.junit.Test
  * When a Perceptually Lossless attempt is discarded, the original is now kept instead of a full
  * stream copy of it being written. Only the wasted copy goes; the verdict must not change. It
  * reads as "re-encode could not be verified", exactly as the stream-copy fallback did, and never
- * as "already efficient".
+ * as "already efficient". A finished copy that came out no smaller reads as that instead.
  */
 class RetainedAfterFailedAttemptTest {
 
@@ -16,7 +16,8 @@ class RetainedAfterFailedAttemptTest {
         readable: Boolean = true,
         encoderFailed: Boolean = false,
         sourceEfficient: Boolean = false,
-        evidencePreferred: Boolean = false
+        evidencePreferred: Boolean = false,
+        discardedCopyBytes: Long? = null
     ) = BatchTerminalClassifier.classify(
         BatchTerminalInput(
             requestedMode = BatchQualityMode.PERCEPTUAL_LOSSLESS,
@@ -30,7 +31,8 @@ class RetainedAfterFailedAttemptTest {
             preEncodeEvidencePreferredRemux = evidencePreferred,
             encoderFailed = encoderFailed,
             retainedOriginalNoOutput = true,
-            retainedAfterFailedAttempt = true
+            retainedAfterFailedAttempt = true,
+            discardedCopyBytes = discardedCopyBytes
         )
     )
 
@@ -45,6 +47,20 @@ class RetainedAfterFailedAttemptTest {
     @Test
     fun anEncoderFailureIsTheSameUnverifiedOutcome() {
         assertEquals(BatchTerminalResult.UNEXPECTED_REMUX, retained(encoderFailed = true))
+    }
+
+    /** December 8: job_ed81e4b3c2f7 grew from 43,587 to 432,504 bytes and read "could not be verified". */
+    @Test
+    fun aFinishedCopyThatIsNoSmallerSaysThatWhateverElseWasWrongWithIt() {
+        val notSmaller = BatchTerminalResult.TRANSCODED_NOT_MEANINGFULLY_SMALLER
+        assertEquals(notSmaller, retained(discardedCopyBytes = 1_200_000_000))
+        assertEquals(notSmaller, retained(discardedCopyBytes = 1_000_000_000))
+        assertEquals(BatchTerminalResult.UNEXPECTED_REMUX, retained(discardedCopyBytes = 999_999_999))
+        // What the encoder left behind when it failed is no finished copy.
+        assertEquals(BatchTerminalResult.UNEXPECTED_REMUX, retained(encoderFailed = true, discardedCopyBytes = 1_200_000_000))
+        assertFalse(notSmaller.countsAsRealCompression)
+        assertFalse(notSmaller.allowsOriginalReplacement)
+        assertFalse(notSmaller.isFailure)
     }
 
     @Test

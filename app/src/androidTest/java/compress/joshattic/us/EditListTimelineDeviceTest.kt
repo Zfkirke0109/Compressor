@@ -4,16 +4,22 @@ import android.content.Context
 import android.net.Uri
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.util.Clock
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.transformer.Composition
+import androidx.media3.transformer.DefaultDecoderFactory
 import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.ExoPlayerAssetLoader
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.Transformer
 import androidx.media3.transformer.VideoEncoderSettings
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import compress.joshattic.us.Mp4BoxReader.find
+import compress.joshattic.us.Mp4BoxReader.handler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -27,6 +33,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
 import java.io.FileInputStream
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -102,8 +110,11 @@ class EditListTimelineDeviceTest {
         return out
     }
 
-    /** A real HEVC re-encode with Media3, audio passed through, as a batch's full encode does. */
-    private suspend fun export(source: File, out: File): ExportResult = withContext(Dispatchers.Main) {
+    /**
+     * A real HEVC re-encode with Media3, audio passed through, as a batch's full encode does. With
+     * [soundEdit] Media3 reads the source through the batch's own data source, which shows it that.
+     */
+    private suspend fun export(source: File, out: File, soundEdit: Mp4AudioEdit.Shown? = null): ExportResult = withContext(Dispatchers.Main) {
         withTimeout(180_000L) {
             suspendCancellableCoroutine { cont ->
                 val transformer = Transformer.Builder(context)
@@ -113,6 +124,14 @@ class EditListTimelineDeviceTest {
                             .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate(1_500_000).build())
                             .build()
                     )
+                    .apply {
+                        if (soundEdit != null) setAssetLoaderFactory(
+                            ExoPlayerAssetLoader.Factory(
+                                context, DefaultDecoderFactory.Builder(context).build(), Clock.DEFAULT,
+                                ExportInputProbe(DefaultDataSource.Factory(context), soundEdit).mediaSourceFactory()
+                            )
+                        )
+                    }
                     .addListener(object : Transformer.Listener {
                         override fun onCompleted(composition: Composition, exportResult: ExportResult) {
                             if (cont.isActive) cont.resume(exportResult)
@@ -305,5 +324,41 @@ class EditListTimelineDeviceTest {
         assertEquals(describe(c), 168, c.remux.videoSamplesRead)
         assertEquals(describe(c), 168, c.remux.videoSamplesWritten)
         assertEquals(describe(c), 168, c.finalSamples)
+    }
+
+    /**
+     * The sound December 8's two large files lost packets of (job_e7daba2b75d1, job_5c4afca4e829):
+     * an encoder delay of 2,048, and an edit whose length was rounded up to a whole millisecond.
+     * Media3 reads such a source through the batch's own data source, and the finished file is
+     * given the source's end, as a batch does it; the app's comparison then has to call the sound
+     * identical. Mp4AudioEditTest shows the same with Media3 alone. Only a phone can show what
+     * the platform reads from the two files.
+     */
+    @Test
+    fun aSoundEditThatEndsLateKeepsEveryPacketAndTheSourcesEnd() = runBlocking {
+        val source = asset("edit_whole_168.mp4")
+        RandomAccessFile(source, "rw").use { handle ->
+            val moov = checkNotNull(Mp4BoxReader.moov(handle.channel))
+            val data = ByteBuffer.wrap(moov.payload)
+            val sound = Mp4BoxReader.boxes(data, 0, moov.payload.size)
+                .single { it.kind == Mp4BoxReader.TRAK && data.handler(it) == Mp4BoxReader.fourCc("soun") }
+            val edits = checkNotNull(data.find(sound, Mp4BoxReader.fourCc("edts"), Mp4BoxReader.fourCc("elst")))
+            handle.seek(moov.position + edits.start + 8)
+            handle.writeInt(7_979_000)
+            handle.writeInt(2_048)
+        }
+        val shown = FileInputStream(source).use { Mp4AudioEdit.forMedia3(it.channel) }
+        assertNotNull("this edit is one Media3 reads as it is", shown)
+        val raw = File(context.cacheDir, "timeline_sound_edit.mp4").also { scratch += it; it.delete() }
+        export(source, raw, shown)
+        // Both video origins taken as the source's: the video's own start is another test's.
+        val origin = 97_488L
+        println("b287-timeline soundEdit raw: " + audioLine(source, raw, origin, origin))
+        val restored = AudioEndPadding.restore(context, Uri.fromFile(source), raw)
+        val line = audioLine(source, raw, origin, origin)
+        println("b287-timeline soundEdit restored=$restored finished: $line")
+        val outcome = AudioTrackIdentity.compare(context, Uri.fromFile(source), raw, origin, origin, requirePresentationProof = true)
+        assertEquals(line, AudioTrackIdentity.Result.IDENTICAL, outcome.result)
+        assertEquals(line, 376, outcome.packets)
     }
 }

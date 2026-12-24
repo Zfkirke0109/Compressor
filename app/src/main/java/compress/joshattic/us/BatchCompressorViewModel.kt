@@ -679,7 +679,9 @@ class BatchCompressorViewModel internal constructor(
         val media3VideoFrameCount: Int? = null,
         // How the source declares its picture. The encode was made on the source's own pixel grid
         // (ExportInputProbe), so the finished file has to say what shape those pixels are.
-        val sourcePixels: SourcePixels? = null
+        val sourcePixels: SourcePixels? = null,
+        // Media3 was shown another length for its input's sound, so that it kept the whole track (Mp4AudioEdit).
+        val soundEditShown: Boolean = false
     )
 
     fun refreshShizukuStatus(context: Context) {
@@ -1328,6 +1330,8 @@ class BatchCompressorViewModel internal constructor(
         // Output stage.
         var encodeAttempt: EncodeAttemptResult? = null
         var remuxResult: Mp4MetadataRemuxResult? = null
+        // Set when the finished copy's sound was made to end where the source's does (AudioEndPadding).
+        var restoredEndPadding: AudioEndPadding.Restored? = null
         var outputFile: File? = null
         var outputUri: Uri? = null
         var outputSize: Long = 0L
@@ -2453,6 +2457,7 @@ class BatchCompressorViewModel internal constructor(
         val run = s.run
         val item = s.item
         val context = run.context
+        s.restoredEndPadding = null
         val remuxResult = if (s.effectiveQuality == BatchQualityPreset.REMUX_ONLY) {
             remuxOnlyOne(s)
         } else {
@@ -2471,7 +2476,12 @@ class BatchCompressorViewModel internal constructor(
                         attempt.file,
                         item.metadataSnapshot.filteredForPrivacy(run.privacyMode),
                         cancellationCheck = { remuxContext.ensureActive() }
-                    )
+                    ).also { finished ->
+                        // After it, because either muxer writes the end of the sound its own way.
+                        if (s.resolvedPlan?.audio is ResolvedEncodePlan.AudioPlan.Copy) {
+                            s.restoredEndPadding = AudioEndPadding.restore(context, item.sourceUri, finished.outputFile)
+                        }
+                    }
                 }
             } catch (e: ExportException) {
                 fallBackAfterEncodeFailure(
@@ -2510,6 +2520,12 @@ class BatchCompressorViewModel internal constructor(
                     "reportedVideoBitrate" to s.encodeAttempt?.reportedAverageVideoBitrate,
                     "encoderName" to s.encodeAttempt?.videoEncoderName,
                     "metadataRemuxed" to remuxResult.didRemux,
+                    // Whether Media3 was shown another length for the source's sound, and what the
+                    // end of the copied sound read before it was set to the source's.
+                    "soundEditShown" to s.encodeAttempt?.soundEditShown,
+                    "restoredAudioEndPadding" to s.restoredEndPadding?.let { true },
+                    "audioEndPaddingBefore" to s.restoredEndPadding?.before,
+                    "audioEndPaddingSource" to s.restoredEndPadding?.source,
                     // The closed Media3 file as the remux read it, and what the remux wrote: the
                     // stage evidence a later timeline failure is localized with.
                     "remuxVideoSamplesRead" to remuxResult.videoSamplesRead,
@@ -2535,6 +2551,29 @@ class BatchCompressorViewModel internal constructor(
             "pixel shape; job=${diagnosticJobId(item)}; source=${source.shape}; sourceRotation=${source.rotationDegrees}; " +
                 "encoded on the source's own pixel grid; written=${written ?: "failed"}"
         )
+    }
+
+    /**
+     * What Media3 has to be shown of [input]'s sound edit to keep the whole track; null when it
+     * reads the file as it is, which is nearly always ([Mp4AudioEdit]). [input] is the file the
+     * export reads: the source, or its platform-normalised copy, whose edit was written anew.
+     */
+    private suspend fun soundEditFor(context: Context, item: BatchVideoItem, input: Uri): Mp4AudioEdit.Shown? {
+        val shown = withContext(Dispatchers.IO) {
+            runCatching {
+                context.contentResolver.openFileDescriptor(input, "r")?.use { descriptor ->
+                    java.io.FileInputStream(descriptor.fileDescriptor).channel.use(Mp4AudioEdit::forMedia3)
+                }
+            }.getOrNull()
+        }
+        if (shown != null) {
+            DiagLog.i(
+                "CompressorEncoderPlan",
+                "sound edit; job=${diagnosticJobId(item)}; it ends past the last packet, so Media3 would drop the first ones; " +
+                    "shown one that ends within the track instead ($shown)"
+            )
+        }
+        return shown
     }
 
     /**
@@ -3064,6 +3103,7 @@ class BatchCompressorViewModel internal constructor(
                     cancellationCheck = { ioContext.ensureActive() },
                     restoreFirstVideoPtsUs = pts
                 )
+                AudioEndPadding.restore(context, item.sourceUri, remux.outputFile)
                 val repairedInput = OutputVerifier.captureInput(
                     context, item, remux.outputFile, s.effectiveQuality.label, run.privacyMode,
                     pixelProvenVideoBitrateFloor = input.pixelProvenVideoBitrateFloor,
@@ -4092,9 +4132,9 @@ class BatchCompressorViewModel internal constructor(
      * requested, an MP4-family container, and a source readable now. When any guard fails, this
      * returns false and the caller writes the verified stream copy exactly as before.
      *
-     * The label does not change: the terminal is still UNEXPECTED_REMUX ("Original kept: the
-     * re-encode could not be verified"), never ALREADY_HIGHLY_OPTIMIZED, and nothing counts as
-     * compression.
+     * The terminal is UNEXPECTED_REMUX ("Original kept: the re-encode could not be verified"), or
+     * TRANSCODED_NOT_MEANINGFULLY_SMALLER when the finished copy was no smaller than its source.
+     * Never ALREADY_HIGHLY_OPTIMIZED, and nothing counts as compression.
      *
      * @return true when the original was retained and the item is fully recorded.
      */
@@ -4161,7 +4201,8 @@ class BatchCompressorViewModel internal constructor(
                 keptWithoutMeasurement = plan.keptWithoutMeasurement,
                 encoderFailed = evidence.encoderFailed,
                 retainedOriginalNoOutput = true,
-                retainedAfterFailedAttempt = afterFailedAttempt
+                retainedAfterFailedAttempt = afterFailedAttempt,
+                discardedCopyBytes = evidence.candidateBytes
             )
         )
         val thermalEnd = ThermalBatchGovernor.snapshot(context, _uiState.value.thermalMode, _uiState.value.cooldownSeconds)
@@ -5006,6 +5047,7 @@ class BatchCompressorViewModel internal constructor(
         // What Media3 reads: the source, or its platform-normalised copy (Media3InputNormalizer).
         transformerInputUri: Uri = item.sourceUri
     ): EncodeAttemptResult = withContext(Dispatchers.Main) {
+        val soundEdit = soundEditFor(context, item, transformerInputUri)
         suspendCancellableCoroutine { continuation ->
             if (outputFile.exists()) outputFile.delete()
 
@@ -5069,7 +5111,7 @@ class BatchCompressorViewModel internal constructor(
 
             // Counts what the asset loader reads from the source, so an export error can say
             // whether the INPUT side was still delivering (ExportInputProbeReport).
-            val inputProbe = ExportInputProbe(DefaultDataSource.Factory(context))
+            val inputProbe = ExportInputProbe(DefaultDataSource.Factory(context), soundEdit)
             var progressJob: Job? = null
             val transformer = Transformer.Builder(context)
                 // See ExportWatchdogPolicy: the limit is a hang bound — not sized from total
@@ -5136,7 +5178,8 @@ class BatchCompressorViewModel internal constructor(
                                     audioEncoderName = exportResult.audioEncoderName,
                                     configDelta = configDelta,
                                     media3VideoFrameCount = exportResult.videoFrameCount,
-                                    sourcePixels = inputProbe.sourcePixels
+                                    sourcePixels = inputProbe.sourcePixels,
+                                    soundEditShown = soundEdit != null
                                 )
                             )
                         }

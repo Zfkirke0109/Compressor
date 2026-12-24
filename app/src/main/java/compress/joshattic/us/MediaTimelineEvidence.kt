@@ -72,6 +72,8 @@ object MediaTimelineEvidence {
         compare(read(context, source, cancellationCheck), read(context, Uri.fromFile(output), cancellationCheck))
     } catch (e: CancellationException) {
         throw e
+    } catch (e: TrackReadLimit.Reached) {
+        Result(false, 0, 0, reason = "timeline unavailable: ${e.message}")
     } catch (e: Exception) {
         Result(false, 0, 0, reason = "timeline unavailable: ${e.javaClass.simpleName}")
     }
@@ -86,13 +88,13 @@ object MediaTimelineEvidence {
             }
             require(videos.size == 1) { "exactly one video track required" }
             extractor.selectTrack(videos.single())
-            val started = System.nanoTime()
+            val limit = TrackReadLimit.of(extractor.getTrackFormat(videos.single()), "the video's timestamps")
             val points = ArrayList<Long>()
             while (extractor.sampleTime >= 0) {
                 require(points.size < 1_000_000) { "timeline sample budget exceeded" }
                 if (points.size % 1024 == 0) {
                     cancellationCheck()
-                    check(System.nanoTime() - started < 30_000_000_000L) { "timeline time budget exceeded" }
+                    limit.check()
                     check(!Thread.currentThread().isInterrupted) { "timeline interrupted" }
                 }
                 points.add(extractor.sampleTime)

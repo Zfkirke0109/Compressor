@@ -21,7 +21,9 @@ object AudioTrackIdentity {
         // codec, channels, sample rate, encoder delay and padding, and the codec-specific data.
         val sourceConfig: Map<String, Any?>? = null, val outputConfig: Map<String, Any?>? = null,
         /** The two configurations differ, and in nothing but the encoder padding ([Config.differOnlyInEncoderPadding]). */
-        val configDiffersOnlyInEncoderPadding: Boolean = false) {
+        val configDiffersOnlyInEncoderPadding: Boolean = false,
+        /** What stopped the comparison before it had an answer. Null when it ran to its end. */
+        val unavailableBecause: String? = null) {
 
         /**
          * The copy is the source's audio in everything but its end padding: both tracks hold the
@@ -29,22 +31,21 @@ object AudioTrackIdentity {
          * and the configurations agree except in how many samples the decoder drops at the end.
          *
          * Such a copy is still not identical audio, and the verifier does not pass it (decided
-         * November 12; no tolerance was added). It is the one audio difference a rewrite of the
-         * container can put right ([CandidateContainerRepair]): Media3's muxer writes the edit of a
-         * copied AAC track on a movie timescale of 1/10,000 s, which the platform reads as end
-         * padding the source does not have, and the platform's own muxer writes it without.
+         * November 12; no tolerance was added). It is the one audio difference the container alone
+         * can put right: [AudioEndPadding] writes the source's value into the finished file, and
+         * where it cannot, a rewrite by the platform's muxer may ([CandidateContainerRepair]).
          */
         val differsOnlyInEndPadding: Boolean
             get() = result == Result.DIFFERENT && configDiffersOnlyInEncoderPadding && evidence != null &&
                 evidence.packets > 0 && evidence.firstMismatch == null &&
                 evidence.sourcePackets == evidence.packets && evidence.outputPackets == evidence.packets
 
-        /** Why the audio is not identical, in the terms of what differs. Null when it is, or nothing was compared. */
+        /** Why the audio is not identical, in the terms of what differs or of what stopped the comparison. */
         val failureReason: String?
             get() = if (differsOnlyInEndPadding) {
                 "end padding differs (source ${sourceConfig?.get("encoderPadding") ?: 0}, output " +
                     "${outputConfig?.get("encoderPadding") ?: 0} samples); the packets and the rest of the configuration match"
-            } else evidence?.reason
+            } else evidence?.reason ?: unavailableBecause
     }
 
     /**
@@ -164,17 +165,32 @@ object AudioTrackIdentity {
                     packets(outputExtractor, capacityOf(of), cancellationCheck)
                 )
             } else {
+                val limit = TrackReadLimit.of(sf, "the sound")
                 compareTimed(
-                    timedPackets(sourceExtractor, capacityOf(sf), cancellationCheck),
-                    timedPackets(outputExtractor, capacityOf(of), cancellationCheck),
+                    timedPackets(sourceExtractor, capacityOf(sf), limit, cancellationCheck),
+                    timedPackets(outputExtractor, capacityOf(of), limit, cancellationCheck),
                     configOf(sf), configOf(of), sourceVideoOriginUs, outputVideoOriginUs)
             }
         } catch (e: CancellationException) { throw e }
-        catch (_: Exception) { Outcome(Result.UNAVAILABLE, 0) }
+        catch (e: TrackReadLimit.Reached) { Outcome(Result.UNAVAILABLE, 0, unavailableBecause = e.message) }
+        catch (e: Exception) { Outcome(Result.UNAVAILABLE, 0, unavailableBecause = "reading a track failed: ${e.javaClass.simpleName}") }
         finally {
             runCatching { sourceExtractor.release() }
             runCatching { outputExtractor.release() }
         }
+    }
+
+    /** What a decoder of each file's one audio track is configured from; null where either has not exactly one. */
+    internal fun configurations(context: Context, source: Uri, output: File): Pair<Config, Config>? {
+        fun read(open: MediaExtractor.() -> Unit): Config? {
+            val extractor = MediaExtractor()
+            return try {
+                extractor.open()
+                selectAudio(extractor)?.let { configOf(extractor.getTrackFormat(it)) }
+            } finally { extractor.release() }
+        }
+        val sourceConfig = read { setDataSource(context, source, null) } ?: return null
+        return read { setDataSource(output.absolutePath) }?.let { sourceConfig to it }
     }
 
     private fun selectAudio(extractor: MediaExtractor): Int? {
@@ -198,15 +214,14 @@ object AudioTrackIdentity {
     }
 
     private fun timedPackets(
-        extractor: MediaExtractor, capacity: Int, cancellationCheck: () -> Unit
+        extractor: MediaExtractor, capacity: Int, limit: TrackReadLimit, cancellationCheck: () -> Unit
     ): Iterator<AudioPacketEvidence.Packet> {
         val buffer = ByteBuffer.allocate(capacity)
-        val started = System.nanoTime()
         return iterator {
             var count = 0
             while (true) {
-                if (count % 256 == 0) cancellationCheck()
-                check(count++ < 2_000_000 && System.nanoTime() - started < 30_000_000_000L) { "audio evidence budget exceeded" }
+                if (count % 256 == 0) { cancellationCheck(); limit.check() }
+                check(count++ < 2_000_000) { "more packets than a track can have" }
                 buffer.clear()
                 val size = extractor.readSampleData(buffer, 0)
                 if (size < 0) break

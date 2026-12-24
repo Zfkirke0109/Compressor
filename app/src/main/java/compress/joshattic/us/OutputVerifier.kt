@@ -522,7 +522,8 @@ object OutputVerifier {
             input.mode == BatchQualityMode.PERCEPTUAL_LOSSLESS && !rotationMatches -> "perceptually lossless output changed display orientation"
             input.mode == BatchQualityMode.PERCEPTUAL_LOSSLESS && fpsComparison != VerificationTransitionStatus.MATCH -> "perceptually lossless output changed FPS"
             input.mode == BatchQualityMode.PERCEPTUAL_LOSSLESS && !bitratePass -> "perceptually lossless output bitrate fell below the verified safety threshold"
-            input.mode == BatchQualityMode.PERCEPTUAL_LOSSLESS && !audioBitratePass -> "audio packet, decoder configuration or A/V timing identity was not proven"
+            input.mode == BatchQualityMode.PERCEPTUAL_LOSSLESS && !audioBitratePass ->
+                "the audio was not proven to be the source's" + (input.audioEvidence?.failureReason?.let { " ($it)" } ?: "")
             input.mode == BatchQualityMode.PERCEPTUAL_LOSSLESS && !(hdrMatches && standardMatches && rangeMatches) -> "perceptually lossless output lost HDR/color metadata"
             input.mode == BatchQualityMode.PERCEPTUAL_LOSSLESS && !outputWithinTolerance -> "perceptually lossless output exceeded the allowed size growth tolerance"
             input.mode == BatchQualityMode.PERCEPTUAL_LOSSLESS && !strictlySmaller -> "perceptually lossless output is not smaller than the source, so replacing the original is blocked"
@@ -618,7 +619,7 @@ object OutputVerifier {
                     "sourceConfigSha256" to a.sourceConfigHash, "outputConfigSha256" to a.outputConfigHash,
                     "sourcePayloadSha256" to a.evidence?.sourceHash, "outputPayloadSha256" to a.evidence?.outputHash,
                     "maxSkewUs" to a.evidence?.maxSkewUs, "firstMismatch" to a.evidence?.firstMismatch,
-                    "reason" to a.evidence?.reason,
+                    "reason" to a.evidence?.reason, "unavailableBecause" to a.unavailableBecause,
                     "sourcePackets" to a.evidence?.sourcePackets, "outputPackets" to a.evidence?.outputPackets,
                     "sourceFirstPtsUs" to a.evidence?.sourceFirstPtsUs, "outputFirstPtsUs" to a.evidence?.outputFirstPtsUs,
                     "firstMismatchKind" to a.evidence?.firstMismatchKind,

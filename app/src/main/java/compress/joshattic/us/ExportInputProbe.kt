@@ -38,13 +38,20 @@ import java.util.concurrent.atomic.AtomicLong
  * never recover from is kept in [parseFailure] and handed to [onFatalParse], because in an export
  * Media3 itself never reports it.
  *
- * And it changes one thing on the way through. A source whose pixels are not square is handed on as
- * if they were, so that Media3 encodes the picture it was given instead of a resampled one of
- * another size ([PixelShape]). What the source really said is kept in [sourcePixels], for the
- * export's owner to write into the finished file.
+ * And it changes two things on the way through:
+ *  - A source whose pixels are not square is handed on as if they were, so that Media3 encodes the
+ *    picture it was given instead of a resampled one of another size ([PixelShape]). What the
+ *    source really said is kept in [sourcePixels], for the export's owner to write into the
+ *    finished file.
+ *  - Where the length of the sound's edit would cost Media3 the first packets, it reads
+ *    [soundEdit] there instead ([Mp4AudioEdit]). The file itself is never written.
  */
 @androidx.annotation.OptIn(UnstableApi::class)
-class ExportInputProbe(private val upstream: DataSource.Factory) : DataSource.Factory {
+class ExportInputProbe(
+    private val upstream: DataSource.Factory,
+    /** For the one file this export reads; null for nearly every file. */
+    private val soundEdit: Mp4AudioEdit.Shown? = null
+) : DataSource.Factory {
 
     private val opens = AtomicInteger()
     private val closes = AtomicInteger()
@@ -165,6 +172,9 @@ class ExportInputProbe(private val upstream: DataSource.Factory) : DataSource.Fa
     }
 
     private inner class Probed(private val delegate: DataSource) : DataSource {
+        /** Where in the file the next byte read comes from. */
+        private var filePosition = 0L
+
         override fun addTransferListener(transferListener: TransferListener) =
             delegate.addTransferListener(transferListener)
 
@@ -173,6 +183,7 @@ class ExportInputProbe(private val upstream: DataSource.Factory) : DataSource.Fa
             lastOpenPosition = dataSpec.position
             lastOpenLength = dataSpec.length
             lastOpenAtMs = System.currentTimeMillis()
+            filePosition = dataSpec.position
             return delegate.open(dataSpec)
         }
 
@@ -182,6 +193,8 @@ class ExportInputProbe(private val upstream: DataSource.Factory) : DataSource.Fa
                 val n = delegate.read(buffer, offset, length)
                 lastReadResult = n
                 if (n > 0) {
+                    soundEdit?.over(buffer, offset, n, filePosition)
+                    filePosition += n
                     bytes.addAndGet(n.toLong())
                     lastByteAtMs = System.currentTimeMillis()
                 }

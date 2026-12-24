@@ -330,6 +330,13 @@ class ItemPresentationTest {
             "A finished copy of 57.2 MiB (40% smaller) was discarded: its audio did not match the original's.",
             SizeText.discardedCopy(100_000_000L, 60_000_000L, "its audio did not match the original's")
         )
+        // One that came out no smaller is ruled out by that, whatever the verifier thought of its sound.
+        for ((copy, change) in listOf(150_000_000L to "143.1 MiB (50% larger)", 100_000_000L to "95.4 MiB (the same size)")) {
+            assertEquals(
+                "A finished copy of $change was discarded: it is not smaller than the original.",
+                SizeText.discardedCopy(100_000_000L, copy, "its audio did not match the original's")
+            )
+        }
         assertEquals("The re-encode could not be used: the encoder stopped.", SizeText.discardedCopy(100_000_000L, null, "the encoder stopped"))
     }
 
