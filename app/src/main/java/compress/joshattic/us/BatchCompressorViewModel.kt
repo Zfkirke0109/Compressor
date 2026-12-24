@@ -413,6 +413,9 @@ class BatchCompressorViewModel internal constructor(
     // The recorder of the batch now running, for learned-state updates. Null between batches.
     @Volatile private var activeDiagnostics: DiagnosticsRecorder? = null
 
+    // Whether the run now writing evidence was armed to keep its encoded clips. One run at a time.
+    @Volatile private var retainClipsThisRun = false
+
     // Monotonic attempt counter for AttemptToken: unique per attempt within this process.
     private val attemptCounter = java.util.concurrent.atomic.AtomicInteger(0)
 
@@ -949,6 +952,8 @@ class BatchCompressorViewModel internal constructor(
                 _uiState.update { it.copy(isSelfChecking = true, statusMessage = "Scorer self-check running on ${item.originalName}…") }
                 val stamp = System.currentTimeMillis()
                 val log = DiagLog.attach(context, "selfcheck_$stamp")
+                // A self-check keeps its clips when the switch is armed, and leaves it armed for the batch.
+                retainClipsThisRun = EncoderExperiments.isRetainCandidatesEnabled(context)
                 try {
                     val report = try {
                         val mime = runCatching { chooseOutputMime(BatchCodecOption.AUTO, item, BatchQualityPreset.ORIGINAL) }
@@ -963,6 +968,7 @@ class BatchCompressorViewModel internal constructor(
                     }
                     _uiState.update { it.copy(statusMessage = "Scorer self-check (${item.originalName}):\n$report") }
                 } finally {
+                    retainClipsThisRun = false
                     DiagLog.detach(log)
                     _uiState.update { it.copy(isSelfChecking = false) }
                 }
@@ -1235,6 +1241,7 @@ class BatchCompressorViewModel internal constructor(
         // records survive every capture because they are written to filesDir, while the
         // human-readable "why" lines lived only in a device-wide ring buffer that has now
         // been evicted out from under three consecutive rounds of evidence.
+        retainClipsThisRun = EncoderExperiments.consumeRetainCandidates(context)
         val decisionLog = DiagLog.attach(context, "batch_$batchStartedAt")
         val diagnostics = DiagnosticsRecorder.start(
             context = context,
@@ -1329,6 +1336,7 @@ class BatchCompressorViewModel internal constructor(
                             "shadowCalibration" to EncoderExperiments.isShadowCalibrationEnabled(context),
                             "fullSourceHash" to EncoderExperiments.isFullSourceHashEnabled(context),
                             "fullFrameTrace" to EncoderExperiments.isFrameTraceEnabled(context),
+                            "retainEncodedCandidates" to retainClipsThisRun,
                             "measurementPolicyEpoch" to compress.joshattic.us.quality.ScientificPolicy.EPOCH
                         ),
                     EncoderInventory.snapshot(),
@@ -1370,6 +1378,10 @@ class BatchCompressorViewModel internal constructor(
             activeTransformer = null
             compressionJob = null
             activeDiagnostics = null
+            retainClipsThisRun = false
+            // A long run can push older evidence over the budget while it writes. Off the main
+            // thread, and not tied to this coroutine, which may already be cancelled.
+            Thread({ runCatching { EvidenceStorage.sweep(context) } }, "evidence-sweep").start()
         }
     }
 
@@ -4306,7 +4318,7 @@ class BatchCompressorViewModel internal constructor(
                 "sourceFingerprintBasis" to SourceFingerprint.BASIS,
                 "fullSourceSha256" to fullSourceHashes[item.sourceUri],
                 "sourceFps" to item.originalFps, "sourceMime" to item.sourceVideoMime,
-                "retainEncodedCandidates" to EncoderExperiments.isRetainCandidatesEnabled(getApplication()))
+                "retainEncodedCandidates" to retainClipsThisRun)
         )
     }
 

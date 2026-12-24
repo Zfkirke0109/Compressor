@@ -87,13 +87,31 @@ object EncoderExperiments {
     fun setFrameTraceEnabled(context: Context, enabled: Boolean): Boolean =
         setFlag(context, "full_frame_trace", enabled)
 
-    /** Encoded probe clips, not decoded images. Explicit opt-in for exact offline comparisons. */
+    /**
+     * Encoded probe clips, not decoded images, for exact offline comparisons. Armed for ONE batch:
+     * [consumeRetainCandidates] turns it off as that batch starts. It used to stay on until it was
+     * turned off by hand, and on the Dec 8 2026 capture that had left 4.51 GB of clips behind.
+     */
     fun isRetainCandidatesEnabled(context: Context): Boolean =
-        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getBoolean("retain_encoded_candidates", false)
+        retainCandidatesArmed(context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE))
 
     fun setRetainCandidatesEnabled(context: Context, enabled: Boolean): Boolean =
-        setFlag(context, "retain_encoded_candidates", enabled)
+        setFlag(context, KEY_RETAIN_CANDIDATES, enabled)
+
+    /** Whether the batch that starts now keeps its clips. The next one does not, unless re-armed. */
+    internal fun consumeRetainCandidates(context: Context): Boolean =
+        consumeRetainCandidates(context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE))
+
+    internal fun retainCandidatesArmed(prefs: SharedPreferences): Boolean = prefs.getBoolean(KEY_RETAIN_CANDIDATES, false)
+
+    /** Runs while the batch already holds the operation lock, so it writes the setting directly. */
+    internal fun consumeRetainCandidates(prefs: SharedPreferences): Boolean {
+        if (!retainCandidatesArmed(prefs)) return false
+        prefs.edit().putBoolean(KEY_RETAIN_CANDIDATES, false).apply()
+        return true
+    }
+
+    private const val KEY_RETAIN_CANDIDATES = "retain_encoded_candidates"
 
     /**
      * Opt-in, for the encoder pilot: hash every source in full (SHA-256 of all its bytes) before

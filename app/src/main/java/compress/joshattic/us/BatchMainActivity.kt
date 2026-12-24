@@ -39,7 +39,9 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import compress.joshattic.us.ui.theme.CompressorTheme
 import java.io.File
+import java.text.DateFormat
 import java.util.ArrayList
+import java.util.Date
 
 class BatchMainActivity : ComponentActivity() {
     private val viewModel by viewModels<BatchCompressorViewModel>()
@@ -346,6 +348,82 @@ private fun HighQualityRetryCard(count: Int, onRetry: () -> Unit) {
 }
 
 /**
+ * What the app's own run evidence weighs on the device, and a way to drop the bulky part of it.
+ * [EvidenceBudget] keeps it bounded without anyone pressing the button; the button is for wanting
+ * the space back now. Records, crash reports and everything learned are never part of it.
+ */
+@Composable
+private fun EvidenceStorageSection(
+    context: Context,
+    isCompressing: Boolean,
+    enabled: Boolean,
+    onFreed: (String) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    val revision by EvidenceStorage.revision.collectAsState()
+    var usage by remember { mutableStateOf<EvidenceStorage.Usage?>(null) }
+    var freed by remember { mutableStateOf<EvidenceStorage.Freed?>(null) }
+    var confirmClear by remember { mutableStateOf(false) }
+    var clearing by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isCompressing, revision) {
+        val read = withContext(Dispatchers.IO) { EvidenceStorage.usage(context) to EvidenceStorage.lastFreed(context) }
+        usage = read.first
+        freed = read.second
+    }
+
+    Text("Storage used by diagnostics", style = MaterialTheme.typography.labelLarge)
+    Text(
+        usage?.let {
+            "${DiagnosticsExportPlan.describeSize(it.totalBytes)} in ${it.runs} runs: " +
+                "${DiagnosticsExportPlan.describeSize(it.recordBytes)} of records, " +
+                "${DiagnosticsExportPlan.describeSize(it.frameBytes)} of frame traces and " +
+                "${DiagnosticsExportPlan.describeSize(it.clipBytes)} of video clips."
+        } ?: "Measuring…",
+        style = MaterialTheme.typography.bodySmall
+    )
+    freed?.let {
+        Text(
+            "Last cleanup freed ${DiagnosticsExportPlan.describeSize(it.bytes)} on " +
+                "${DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(it.atMs))}. " +
+                "Run history and learned results were kept.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+    OutlinedButton(
+        onClick = { confirmClear = true },
+        modifier = Modifier.fillMaxWidth(),
+        enabled = enabled && !isCompressing && !clearing && usage?.let { it.clipBytes + it.frameBytes > 0 } == true
+    ) { Text("Delete clips and frame traces, keep history") }
+    if (confirmClear) {
+        AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            title = { Text("Delete clips and frame traces?") },
+            text = {
+                Text(
+                    "Every run's records, the crash reports and everything the app has learned stay. The " +
+                        "encoded clips and per-frame traces are deleted for good, so export them first if you " +
+                        "still need them for offline scoring."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmClear = false
+                    clearing = true
+                    scope.launch {
+                        val bytes = withContext(Dispatchers.IO) { EvidenceStorage.clearEvidence(context) }
+                        clearing = false
+                        onFreed("Freed ${DiagnosticsExportPlan.describeSize(bytes)}. Run history and learned results were kept.")
+                    }
+                }) { Text("Delete") }
+            },
+            dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancel") } }
+        )
+    }
+}
+
+/**
  * Diagnostics export.
  *
  * Getting captures off this device has been the slowest part of every debugging round: the
@@ -503,6 +581,13 @@ private fun DiagnosticsExportCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+
+            HorizontalDivider()
+
+            EvidenceStorageSection(context, isCompressing = isCompressing, enabled = !busy) { freed ->
+                isError = false
+                message = freed
+            }
 
             HorizontalDivider()
 
@@ -667,16 +752,19 @@ private fun DiagnosticsExportCard(
                 Spacer(Modifier.width(8.dp))
                 Text(if (frameTrace) "Per-frame evidence on" else "Per-frame evidence off", style = MaterialTheme.typography.bodySmall)
             }
-            var retainCandidates by remember { mutableStateOf(EncoderExperiments.isRetainCandidatesEnabled(context)) }
-            Text("Research: include encoded probe clips", style = MaterialTheme.typography.labelLarge)
-            Text("Includes the actual short videos in the exported ZIP for offline scoring. The archive will contain video content " +
-                "and can be large (512 MiB of clips per run). Use with per-frame evidence on a small selected test.", style = MaterialTheme.typography.bodySmall)
+            // Read again when a batch starts: it uses the switch up (EncoderExperiments).
+            var retainCandidates by remember(isCompressing) { mutableStateOf(EncoderExperiments.isRetainCandidatesEnabled(context)) }
+            Text("Research: keep encoded probe clips for one batch", style = MaterialTheme.typography.labelLarge)
+            Text("Keeps the actual short videos of the next batch for offline scoring, then turns itself off. The exported ZIP " +
+                "will contain video content. At most ${DiagnosticsExportPlan.describeSize(EvidenceBudget.MAX_CLIP_BYTES)} of clips stay on " +
+                "the device, for ${EvidenceBudget.CLIP_LIFETIME_MS / (24 * 60 * 60 * 1000)} days. Needs per-frame evidence on.",
+                style = MaterialTheme.typography.bodySmall)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Switch(checked = retainCandidates, enabled = canChangeExperiments, onCheckedChange = { on ->
                     if (EncoderExperiments.setRetainCandidatesEnabled(context, on)) retainCandidates = on
                 })
                 Spacer(Modifier.width(8.dp))
-                Text(if (retainCandidates) "Include encoded clips" else "Exclude encoded clips", style = MaterialTheme.typography.bodySmall)
+                Text(if (retainCandidates) "Clips will be kept for the next batch only" else "Clips are not kept", style = MaterialTheme.typography.bodySmall)
             }
             HorizontalDivider()
 

@@ -14,5 +14,9 @@ class CompressorApplication : Application() {
         // Why did the last process end? Native crashes, ANRs and system kills bypass
         // CrashRecorder entirely; the platform keeps the reason and this writes it down.
         Thread({ ProcessExitRecorder.recordPreviousExits(this) }, "exit-reasons").start()
+        // Bring what earlier builds left behind within the evidence budget. On the first start
+        // after updating from a build without one, this is the one-time cleanup: probe clips go,
+        // every run record, crash report and learned result stays.
+        Thread({ runCatching { EvidenceStorage.sweep(this) } }, "evidence-sweep").start()
     }
 }

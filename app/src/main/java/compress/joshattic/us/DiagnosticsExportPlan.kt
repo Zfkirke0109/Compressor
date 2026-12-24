@@ -188,6 +188,7 @@ object DiagnosticsExportPlan {
         bytes < 0 -> "unknown"
         bytes < 1_024 -> "$bytes B"
         bytes < 1_024 * 1_024 -> String.format(Locale.US, "%.1f KB", bytes / 1_024.0)
-        else -> String.format(Locale.US, "%.1f MB", bytes / (1_024.0 * 1_024.0))
+        bytes < 1_024L * 1_024 * 1_024 -> String.format(Locale.US, "%.1f MB", bytes / (1_024.0 * 1_024.0))
+        else -> String.format(Locale.US, "%.2f GB", bytes / (1_024.0 * 1_024.0 * 1_024.0))
     }
 }

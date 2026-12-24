@@ -9,7 +9,7 @@ import org.junit.Test
  *
  * `replace_recovery` holds rollback copies of a user's original video. `diagnostics` holds each
  * run's session records (full source SHA-256s and source fingerprints), its frame traces, and,
- * when the experiment that keeps them is on, encoded copies of the user's videos, up to 512 MiB a
+ * when a batch was armed to keep them, encoded copies of the user's videos (EvidenceBudget) for that
  * run. Both describe this device only; exporting diagnostics is the user's explicit act.
  *
  * The learned profiles (`smart_perceptual_profiles_v4`) and the learning journal (`learning/`)
