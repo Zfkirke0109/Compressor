@@ -43,7 +43,7 @@ class CertificationFailureTest {
 
     @Test
     fun emptyAndUnavailableAreNotMeasurements() {
-        assertEquals(CertificationDecision.UNAVAILABLE, CertificationDecision.of(PairScoreOutcome.Unavailable))
+        assertEquals(CertificationDecision.UNAVAILABLE, CertificationDecision.of(PairScoreOutcome.Unavailable()))
         assertEquals(CertificationDecision.UNAVAILABLE, CertificationDecision.of(PairScoreOutcome.Scored(emptyList())))
         assertEquals(BatchTerminalResult.UNEXPECTED_REMUX, CertificationFailure.terminalFor(CertificationDecision.UNAVAILABLE))
         assertTrue(learnedAfter(CertificationDecision.UNAVAILABLE).isEmpty())
@@ -99,7 +99,7 @@ class CertificationFailureTest {
     fun misalignmentStaysMeasuredAndDistinctFromUnavailability() {
         val outcome = PairScoreOutcome.MisalignmentRejected("internal frame misalignment after 2 leading drops")
         assertEquals(CertificationDecision.MISALIGNED, CertificationDecision.of(outcome))
-        assertNotEquals(CertificationDecision.of(outcome), CertificationDecision.of(PairScoreOutcome.Unavailable))
+        assertNotEquals(CertificationDecision.of(outcome), CertificationDecision.of(PairScoreOutcome.Unavailable()))
         assertEquals(BatchTerminalResult.UNEXPECTED_REMUX, CertificationFailure.terminalFor(CertificationDecision.MISALIGNED))
         assertTrue(learnedAfter(CertificationDecision.MISALIGNED).isEmpty())
     }
@@ -117,7 +117,7 @@ class CertificationFailureTest {
         assertEquals(CertificationStatus.RECOVERY_INSUFFICIENT, CertificationStatus.forFailedRecoveryOutcome(scored(w(11))))
         assertEquals(CertificationStatus.RECOVERY_SCORED_FAILED, CertificationStatus.forFailedRecoveryOutcome(scored(w(20, mean = 90.0))))
         assertEquals(CertificationStatus.RECOVERY_MISALIGNED, CertificationStatus.forFailedRecoveryOutcome(PairScoreOutcome.MisalignmentRejected(null)))
-        assertEquals(CertificationStatus.RECOVERY_UNAVAILABLE, CertificationStatus.forFailedRecoveryOutcome(PairScoreOutcome.Unavailable))
+        assertEquals(CertificationStatus.RECOVERY_UNAVAILABLE, CertificationStatus.forFailedRecoveryOutcome(PairScoreOutcome.Unavailable()))
     }
 
     @Test

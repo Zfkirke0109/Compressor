@@ -36,6 +36,7 @@ from parse_session_jsonl import load_sessions
 # Terminal states in which no output file is produced, so no byte saving is possible.
 NON_PRODUCING = {
     "ALREADY_HIGHLY_OPTIMIZED",
+    "KEPT_NOT_MEASURED",
     "REMUX_PREFERRED_BY_EVIDENCE",
     "SKIPPED_WOULD_DEGRADE",
     "SKIPPED_ALREADY_COMPRESSED",

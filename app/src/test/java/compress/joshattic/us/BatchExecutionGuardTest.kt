@@ -24,6 +24,7 @@ class BatchExecutionGuardTest {
         override fun stopForegroundProtection() { stops++; events += "stop" }
         override fun acquireCpuWakeLock() { acquires++; events += "acquire" }
         override fun releaseCpuWakeLock() { releases++; events += "release" }
+        override fun renewCpuWakeLock() { events += "renew" }
     }
 
     @Test
@@ -96,6 +97,20 @@ class BatchExecutionGuardTest {
         guard.end()
 
         assertEquals(listOf("release", "stop"), sink.events)
+    }
+
+    /** The lock's limit is 3 hours and a batch can take longer; one video cannot. */
+    @Test
+    fun theWakeLockIsRenewedOnlyWhileTheBatchHoldsIt() {
+        val sink = FakeSink()
+        val guard = BatchExecutionGuard(sink)
+        guard.renew()
+        guard.begin()
+        guard.renew()
+        guard.renew()
+        guard.end()
+        guard.renew()
+        assertEquals(listOf("start", "acquire", "renew", "renew", "release", "stop"), sink.events)
     }
 
     @Test

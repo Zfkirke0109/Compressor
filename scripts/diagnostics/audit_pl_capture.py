@@ -133,7 +133,8 @@ def classify(job, stages, windows):
     if windows and any(not w['adequateFrames'] for w in windows): return 'insufficient_evidence'
     if 'learned' in why or 'profile class' in why: return 'learned_shortcut'
     if 'unavailable' in why or 'unmeasurable' in why: return 'pipeline_unavailable'
-    if job.get('terminal') == 'ALREADY_HIGHLY_OPTIMIZED': return 'heuristic_keep_original'
+    # Builds before KEPT_NOT_MEASURED recorded these files as ALREADY_HIGHLY_OPTIMIZED too.
+    if job.get('terminal') in ('KEPT_NOT_MEASURED', 'ALREADY_HIGHLY_OPTIMIZED'): return 'heuristic_keep_original'
     return 'unexplained'
 
 

@@ -14,13 +14,22 @@ package compress.joshattic.us
  * source is an orthogonal output-disposition choice.
  */
 enum class BatchTerminalResult(
+    /** What happened, in one sentence: the row's outcome line. */
     val label: String,
+    /**
+     * The same outcome in the few words of a row's badge and of the batch's totals. The Dec 8 2026
+     * recording showed "Skipped (quality)", "Original kept" and "Already efficient" for one thing,
+     * a kept original, and the last of them on files nothing had measured. The two texts of an
+     * outcome sit here together so they cannot say different things again.
+     */
+    val badge: String,
     val countsAsRealCompression: Boolean,
     val isFailure: Boolean = false,
     val allowsOriginalReplacement: Boolean = false
 ) {
     /** Real perceptually-lossless (or lossy-mode) transcode that verified and shrank the file. */
     TRANSCODED_SMALLER(
+        "Compressed: the smaller copy passed every check",
         "Compressed",
         countsAsRealCompression = true,
         allowsOriginalReplacement = true
@@ -28,16 +37,35 @@ enum class BatchTerminalResult(
 
     /** A lossy mode (High Quality / Storage Saver) that verified and shrank — honest, but not PL. */
     LOSSY_SMALLER(
-        "Compressed (lossy mode)",
+        "Compressed in a lossy mode: some quality was traded for size",
+        "Compressed (lossy)",
         countsAsRealCompression = true,
         allowsOriginalReplacement = true
     ),
 
     /** Real transcode that verified but did not get meaningfully smaller; original kept. */
-    TRANSCODED_NOT_MEANINGFULLY_SMALLER("Re-encoded — no meaningful size win; original kept", countsAsRealCompression = false),
+    TRANSCODED_NOT_MEANINGFULLY_SMALLER(
+        "Original kept: the finished copy is not usefully smaller", "Not smaller", countsAsRealCompression = false
+    ),
 
-    /** Source was already efficient for its resolution/codec; kept the exact stream copy. */
-    ALREADY_HIGHLY_OPTIMIZED("Original kept — no verified smaller output", countsAsRealCompression = false),
+    /**
+     * A re-encode would not come out smaller: the size prediction for a measured ratio said so, or a
+     * lossy mode's target is not below the source's own bitrate. Never the answer for a file nothing
+     * was measured on; that is [KEPT_NOT_MEASURED].
+     */
+    ALREADY_HIGHLY_OPTIMIZED(
+        "Original kept: a re-encode would not be smaller", "Not smaller", countsAsRealCompression = false
+    ),
+
+    /**
+     * Perceptually Lossless kept the original without measuring what a re-encode of it would lose:
+     * HDR, a frame above the scoring limit, no scorer, probes that decided nothing, or, with the
+     * exhaustive search off, a guess from the kind of video it is. It says nothing about the file.
+     * Until Dec 2026 these read [ALREADY_HIGHLY_OPTIMIZED].
+     */
+    KEPT_NOT_MEASURED(
+        "Original kept: the quality of a smaller copy was not measured", "Not measured", countsAsRealCompression = false
+    ),
 
     /**
      * The learning engine's measured evidence latched this device profile as remux-preferred
@@ -47,29 +75,32 @@ enum class BatchTerminalResult(
      * encode that ran and could not be verified). Batch batch_20260715_103237 measured 28 such
      * items misclassified as UNEXPECTED_REMUX before this terminal existed.
      */
-    REMUX_PREFERRED_BY_EVIDENCE("Kept original — measured evidence prefers stream copy", countsAsRealCompression = false),
+    REMUX_PREFERRED_BY_EVIDENCE(
+        "Original kept: earlier videos like this one could not be compressed", "Kept (learned)", countsAsRealCompression = false
+    ),
 
     /** User explicitly chose Remux Only: container repackage, never claimed as compression. */
     EXPLICIT_REMUX(
         "Remuxed (container only, not compressed)",
+        "Remuxed",
         countsAsRealCompression = false,
         allowsOriginalReplacement = true
     ),
 
     /** PL attempted a real encode but fell back to a stream copy (encoder/verify failure). */
-    UNEXPECTED_REMUX("Kept original — re-encode could not be verified", countsAsRealCompression = false),
+    UNEXPECTED_REMUX("Original kept: the re-encode could not be verified", "Not verified", countsAsRealCompression = false),
 
     /** The output failed independent validation; the original was retained. */
-    OUTPUT_VALIDATION_FAILED("Verification failed — original kept", countsAsRealCompression = false, isFailure = true),
+    OUTPUT_VALIDATION_FAILED("Verification failed: original kept", "Failed", countsAsRealCompression = false, isFailure = true),
 
     /** The encoder could not be configured/rejected the source and no remux fallback succeeded. */
-    ENCODER_FAILURE("Encoder failed — original kept", countsAsRealCompression = false, isFailure = true),
+    ENCODER_FAILURE("Encoder failed: original kept", "Failed", countsAsRealCompression = false, isFailure = true),
 
     /** Container/codec the MP4 remux path cannot carry (e.g. VP9/Opus in WebM/MKV). */
-    UNSUPPORTED_CONTAINER("Unsupported container/codec for this device path", countsAsRealCompression = false, isFailure = true),
+    UNSUPPORTED_CONTAINER("Unsupported container or codec: original kept", "Failed", countsAsRealCompression = false, isFailure = true),
 
-    /** Input was already a Compressor output; skipped by design. */
-    SKIPPED_ALREADY_COMPRESSED("Skipped — already a Compressor output", countsAsRealCompression = false),
+    /** The input is one of this app's own outputs, by its ledger or by its name ([OwnOutput]); left out by design. */
+    SKIPPED_ALREADY_COMPRESSED("Left out: already compressed", "Already compressed", countsAsRealCompression = false),
 
     /**
      * On-device pixel measurement (VMAF probe windows or output certification) proved that a
@@ -77,13 +108,15 @@ enum class BatchTerminalResult(
      * was skipped entirely: the original stays untouched and no stream-copy is written (a remux
      * of such a source saves nothing and costs full-file I/O).
      */
-    SKIPPED_WOULD_DEGRADE("Kept original — measured below the PL quality gate", countsAsRealCompression = false),
+    SKIPPED_WOULD_DEGRADE(
+        "Original kept: no smaller copy passed the quality check", "At quality limit", countsAsRealCompression = false
+    ),
 
-    /** User cancelled the batch before this item finished. */
-    CANCELLED("Cancelled", countsAsRealCompression = false),
+    /** The batch ended before this item was done: stopped by the user, by Android, or by an error. */
+    CANCELLED("Not done", "Not done", countsAsRealCompression = false),
 
     /** Any other unrecovered failure. */
-    FAILED("Failed", countsAsRealCompression = false, isFailure = true);
+    FAILED("Failed", "Failed", countsAsRealCompression = false, isFailure = true);
 }
 
 /**
@@ -139,7 +172,15 @@ data class BatchTerminalInput(
      * efficient", because nothing established that the source was efficient. The encode was
      * simply not accepted.
      */
-    val retainedAfterFailedAttempt: Boolean = false
+    val retainedAfterFailedAttempt: Boolean = false,
+    /** With [retainedAfterFailedAttempt]: the size of the finished copy that was discarded; null when none was finished. */
+    val discardedCopyBytes: Long? = null,
+    /**
+     * Set when the plan kept the original up front and no measurement of this file was behind it:
+     * neither a size prediction at a measured ratio, nor the learned latch. Whatever heuristic
+     * proposed it, the honest outcome is that the file was not measured.
+     */
+    val keptWithoutMeasurement: Boolean = false
 ) {
     /**
      * Meaningful-savings threshold: at least [MIN_MEANINGFUL_SAVINGS] smaller to call it a size
@@ -155,6 +196,14 @@ data class BatchTerminalInput(
 
     val strictlySmaller: Boolean
         get() = sourceSize > 0L && outputSize in 1 until sourceSize
+
+    /**
+     * A finished copy that is no smaller than its source is ruled out by that alone, so that is
+     * what the outcome says, whatever else was wrong with it. Four short clips in the December 8
+     * run read "could not be verified" for copies larger than the originals.
+     */
+    val discardedCopyNotSmaller: Boolean
+        get() = sourceSize > 0L && (discardedCopyBytes ?: 0L) >= sourceSize
 
     companion object {
         const val MIN_MEANINGFUL_SAVINGS = 0.03
@@ -174,10 +223,13 @@ object BatchTerminalClassifier {
         if (input.retainedOriginalNoOutput) {
             return when {
                 !input.verified -> BatchTerminalResult.OUTPUT_VALIDATION_FAILED
+                input.retainedAfterFailedAttempt && !input.encoderFailed && input.discardedCopyNotSmaller ->
+                    BatchTerminalResult.TRANSCODED_NOT_MEANINGFULLY_SMALLER
                 // Same terminal the full stream-copy fallback produced for these cases. Only the
                 // wasted copy is gone.
                 input.retainedAfterFailedAttempt || input.encoderFailed -> BatchTerminalResult.UNEXPECTED_REMUX
                 input.preEncodeEvidencePreferredRemux -> BatchTerminalResult.REMUX_PREFERRED_BY_EVIDENCE
+                input.keptWithoutMeasurement -> BatchTerminalResult.KEPT_NOT_MEASURED
                 else -> BatchTerminalResult.ALREADY_HIGHLY_OPTIMIZED
             }
         }
@@ -210,6 +262,8 @@ object BatchTerminalClassifier {
         return when {
             input.encoderFailed -> BatchTerminalResult.UNEXPECTED_REMUX
             input.requestedMode == BatchQualityMode.REMUX_ONLY -> BatchTerminalResult.EXPLICIT_REMUX
+            // Before the source-efficiency inference: a heuristic about the source is not a measurement.
+            input.keptWithoutMeasurement -> BatchTerminalResult.KEPT_NOT_MEASURED
             input.preEncodeSourceAlreadyEfficient -> BatchTerminalResult.ALREADY_HIGHLY_OPTIMIZED
             // The learning latch chose this stream copy up-front from measured class evidence:
             // an expected outcome, not a verification-driven surprise.
@@ -240,7 +294,7 @@ data class BatchTerminalAccountingSummary(
     val totalBytesSaved: Long
 )
 
-/** One accounting contract shared by the UI, batch metrics, and structured diagnostics. */
+/** The accounting of the structured diagnostics. What the screens show is counted by [BatchTally]. */
 object BatchTerminalAccounting {
     fun savedBytes(entry: BatchTerminalAccountingEntry): Long =
         if (entry.terminal.countsAsRealCompression) {

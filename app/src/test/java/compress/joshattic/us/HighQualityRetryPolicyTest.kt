@@ -9,9 +9,11 @@ class HighQualityRetryPolicyTest {
 
     @Test
     fun onlyGenuineKeepOriginalTerminalsAreRetryCandidates() {
-        // The four honest "kept the original — HQ could shrink it" outcomes.
+        // The honest "kept the original — HQ could shrink it" outcomes.
         assertTrue(HighQualityRetryPolicy.terminalIsRetryCandidate(BatchTerminalResult.TRANSCODED_NOT_MEANINGFULLY_SMALLER))
         assertTrue(HighQualityRetryPolicy.terminalIsRetryCandidate(BatchTerminalResult.ALREADY_HIGHLY_OPTIMIZED))
+        // These read ALREADY_HIGHLY_OPTIMIZED until Dec 2026, and were offered then.
+        assertTrue(HighQualityRetryPolicy.terminalIsRetryCandidate(BatchTerminalResult.KEPT_NOT_MEASURED))
         assertTrue(HighQualityRetryPolicy.terminalIsRetryCandidate(BatchTerminalResult.REMUX_PREFERRED_BY_EVIDENCE))
         assertTrue(HighQualityRetryPolicy.terminalIsRetryCandidate(BatchTerminalResult.UNEXPECTED_REMUX))
 

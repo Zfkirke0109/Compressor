@@ -226,11 +226,19 @@ Audio is never covered by the video gate.
   none of them.
 - **Identical includes the configuration (decided November 12).** The comparison covers every
   packet, its time against the video, and the decoder configuration the platform reads, encoder
-  delay and end padding included. A copy that differs only in end padding, which Media3's muxer
-  can write for a copied AAC track, is still a difference and does not pass; there is no
-  tolerance. The batch rewrites such a file once with the platform's muxer, as it does to restore
-  a first video timestamp, and judges the result by this same rule (`CandidateContainerRepair`;
-  `docs/DEVICE_VALIDATION.md` §8).
+  delay and end padding included. A copy that differs only in end padding, which both muxers can
+  write for a copied AAC track, is still a difference and does not pass; there is no tolerance.
+  The source's value is written into such a file instead (`AudioEndPadding`), and the result is
+  judged by this same rule (`docs/DEVICE_VALIDATION.md` §8).
+- **Every packet of the source has to reach the encode (December 8 run).** A sound track says in an
+  edit list which part of it is played. When that part ends up to a millisecond past the track's own
+  end, which is how muxers that round to whole milliseconds write it, Media3 drops the packets the
+  decoder needs before the start. Two large files lost two packets each that way, in every run, and
+  their finished encodes with them. The app now shows Media3 the longest length it accepts
+  (`Mp4AudioEdit.forMedia3`); the source file is not touched.
+- **The comparison may take as long as the sound is long.** It used to stop after 30 seconds, which
+  a 25 minute file on a warm phone exceeds, and an unfinished comparison proves nothing. It now
+  stops after a quarter of the track's length, and never before a minute (`TrackReadLimit`).
 
 ## 4. Validating the definition: a 2AFC / ABX procedure
 
@@ -340,7 +348,9 @@ fails before producing a candidate now counts in the denominator. Stage events c
 | Frames paired out of time | first-frame origins plus a 4 ms timestamp tolerance; unalignable windows are "unavailable" |
 | Probe clip scores encoder warm-up | every probe clip starts at a source keyframe ≥ 2 s before the window; the lead-in is decoded and paired but not scored |
 | Decoder output not 8-bit 4:2:0 | any other format fails closed to "unavailable" |
-| Rotation/crop mismatch | both sides are converted to display orientation with the crop rectangle applied; a geometry mismatch is "unavailable" |
+| Rotation/crop mismatch | both sides are converted to display orientation with the crop rectangle applied; a geometry mismatch is "unavailable", and the rung or certification names both sizes |
+| Pixels that are not square | Media3 redraws such a picture on square pixels before encoding it, so the output has another size than its source (1440x720 with 8:9 pixels became 1440x810). All 16 rungs of the December 8 capture that could not be scored were two such files. Media3 is now handed the source's own pixel grid (`ExportInputProbe`), the shape is written into the finished file (`Mp4PixelShape`), and the verifier requires it in every mode (`pixelShapeMatches`) |
+| No keyframe near a window | a window with no keyframe within 12 s before or after it cannot be measured, and neither can the file. The windows are spread over the picture when it ends before the file does, and a picture smaller or slower than 4K60 may start up to 60 s before its window for the same decoding work (`ProbeWindowPlanner`). Windows that had a place before keep it exactly |
 | A defect in the scorer itself | the self-check: source vs itself and source vs stream copy must decode to byte-identical frames (counted per window), and it prints PASS or FAIL on that count. VMAF v0.6.1 scores identical low-motion frames 97.43-100, so a score below 100 on identical frames is reported, not failed (b184). Its log is exported with the batch it ran next to. It caught one in b166 (next row) |
 | Every window's first frame scored with zero motion | libvmaf gives the first frame of a session zero motion, and `vmaf_v0.6.1` then scores even an identical frame 97.43. Each window now feeds one pre-window pair as motion context and drops its score (`MotionContext`); the offline calibration scored whole clips, so this makes the device match it |
 | Probe passes that the full encode then fails | selection margin from measured probe-to-encode drift; re-measured in every capture |
@@ -350,6 +360,7 @@ fails before producing a candidate now counts in the denominator. Stage events c
 | A certification that measured nothing keeping a transcode | until the October 1 review an unavailable certification stood at or above the default ratio (probe basis) or always (no probe basis). Only a fully scored, passing sample now lets a PL transcode stand (`dc25a35`); NaN, infinite or negative window scores are absent evidence, not a measurement or a pass, and a window whose per-frame scores are incomplete is unavailable. Sources certification cannot reach at all (HDR, codec downgrade, above the scoring cap, no scorer) are now planned as keep-original instead of being encoded and accepted on structural checks |
 | A floor-recovery sample too small to decide teaching a quality failure | b177 F6: a bitrate-floor failure whose recovery pixels measured nothing below the bar (too few frames, partial, or a pass) now teaches nothing; a measured recovery failure steps up (`LearningEvidencePolicy`, `FloorRecoveryLearningTest`). Since the October 1 review the floor alone (no recovery, nothing scored, or misaligned frames) teaches nothing either, and a floor failure beside any other failed check is pipeline evidence. Misalignment still rejects but is not labelled "would degrade" and is not learned. The original is kept in every case |
 | A window that runs for minutes looking like a hung row | b177 WP2: per-window wall and CPU time by stage (`WindowTiming`: queue waits, v0, flush, CAMBI, v1, decoder threads, process CPU); a 10-minute wall ceiling per window checked between frame pairs (then "unavailable" with the reason); cooperative cancellation on the scoring thread that closes native sessions on that same thread and never races a running native call |
+| A file that was already compressed by this app | certification compares a copy with the file as it is now, so it cannot see what an earlier round took. A replaced original keeps its name, and until December 24 only the name was looked at: all three files that the last December 8 batch compressed were the app's own outputs, and one video went through three rounds (960.1, 727.8, 694.4, then 541.9 MB). The app now keeps a ledger of the files it made (`OutputLedger`: size, content fingerprint, picture and length, no names) and leaves one of them out when it is selected again. Files made before the ledger are read back once from the runs' own records. Compressing one again takes a choice on its own row |
 | A metric that is not the definition | Section 4 |
 
 ## 6. What the label means on screen
@@ -359,11 +370,23 @@ fails before producing a candidate now counts in the denominator. Stage events c
   Media3 has none), Finalizing output, Verifying output, Certifying pixels *k* of *n* windows,
   Saving. The encoder reaching 100 % is not the item finishing: b169's recorded row 110 read
   "Compressing … 100%" 16 s before certification decided it. The batch fraction counts finished
-  items only. While the muxer writes, the size shown is the live file, labelled temporary (it can
-  shrink when the file is closed); after that the closed file is a *candidate* until verification
-  and certification accept it; savings are computed from accepted outputs only. The estimate is
-  marked provisional until the probes have chosen a ratio, and afterwards it is the same number
-  the size gate predicted. Sizes are shown in binary units (MiB, GiB).
+  items only. While the muxer writes, only the expected size is shown: the file being written runs
+  past it and shrinks again when it is closed (Dec 8 recording). The closed file is a *candidate*
+  ("Finished copy … not accepted yet") until verification and certification accept it; savings are
+  computed from accepted outputs only. The estimate says "before measuring" until the probes have
+  chosen a ratio, and afterwards it is the same number the size gate predicted. Sizes are shown in
+  binary units (MiB, GiB).
+- **Every video that ended is counted once, under the words on its own row** (`BatchTerminalResult.badge`,
+  `BatchTally`): the header, the notification, the summary card and the closing message share one set
+  of totals. A kept original is not an output and has no before and after.
+- **What each badge claims.** *Compressed*: a smaller copy passed every check. *At quality limit*:
+  smaller copies of this file were measured and none passed. *Not smaller*: a re-encode at a measured
+  ratio was predicted, or came out, no smaller. *Not measured*: the original was kept and nothing says
+  how a smaller copy would have looked (HDR, above the scoring limit, no scorer, or a guess from the
+  kind of video). *Not verified*: a re-encode ran and could not be shown to be safe. *Kept (learned)*:
+  earlier videos like it failed. The row adds the scores: those of the accepted copy, or of the try
+  that came closest. *Already compressed*: the file is one of this app's own outputs, by the ledger
+  of what it made, or its name ends the way such an output's does; the row says which.
 - **A rejected candidate never carries a success verdict.** The job record's `verdict`,
   `verified` and `replacementSafe` are the *final* outcome (`FinalAcceptance`); the structural
   verifier's own verdict is kept as `structuralVerdict` / `structuralVerified`, and a discarded

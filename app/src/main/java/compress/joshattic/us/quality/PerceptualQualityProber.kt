@@ -132,6 +132,7 @@ class PerceptualQualityProber(private val context: Context) {
             compress.joshattic.us.ExportWatchdogPolicy.PROBE_EXPORT_TIMEOUT_MS
         private const val TOTAL_BUDGET_MS = 150_000L
         private const val EXPORT_TIMEOUT_PREFIX = "export timed out after"
+        private const val TOO_SHORT = "clip too short to probe"
     }
 
     /**
@@ -171,16 +172,11 @@ class PerceptualQualityProber(private val context: Context) {
         // Long enough to hold the minimum frame count at this frame rate (QualityProbePolicy).
         val windowUs = QualityProbePolicy.windowDurationUs(sourceFps)
         if (QualityProbePolicy.probeWindows(durationMs * 1000L, windowUs).isEmpty()) {
-            return ProbeDecision(null, emptyList(), null, "clip too short to probe")
+            return ProbeDecision(null, emptyList(), null, TOO_SHORT)
         }
-        val plan = planWindows(sourceUri, durationMs, phase = "probe", windowUs = windowUs)
+        val plan = planWindows(sourceUri, durationMs, phase = "probe", windowUs = windowUs, sourceFps = sourceFps)
         val windows = plan.windows
-        if (windows.isEmpty() || plan.unplaceable.isNotEmpty()) {
-            return ProbeDecision(
-                null, emptyList(), null,
-                "complete probe coverage unavailable: " + plan.unplaceable.joinToString("; ") { it.reason }
-            )
-        }
+        plan.incomplete()?.let { return ProbeDecision(null, emptyList(), null, it) }
 
         val startedAt = SystemClock.elapsedRealtime()
         fun elapsedMs() = SystemClock.elapsedRealtime() - startedAt
@@ -575,14 +571,14 @@ class PerceptualQualityProber(private val context: Context) {
                         DiagLog.w(TAG, "probe window rejected: clip/source frames not time-alignable — $why")
                         return RungResult.Misaligned(why)
                     }
-                    PairScoreOutcome.Unavailable -> return RungResult.Unavailable("scorer produced no evidence")
+                    is PairScoreOutcome.Unavailable -> return RungResult.Unavailable("scorer produced no evidence" + because(outcome))
                     // One window per call, so this cannot occur today; if it ever does, a measured
                     // failure in it still rejects the rung and anything else is not evidence.
                     is PairScoreOutcome.Incomplete ->
                         if (CertificationDecision.of(outcome) == CertificationDecision.MEASURED_FAILURE) {
                             outcome.scored
                         } else {
-                            return RungResult.Unavailable("scorer produced partial evidence")
+                            return RungResult.Unavailable("scorer produced partial evidence" + because(outcome))
                         }
                 }
                 collected += scores
@@ -594,6 +590,8 @@ class PerceptualQualityProber(private val context: Context) {
         }
         return RungResult.Measured(collected, rateDiag(), factors.toList(), encoderNames.toList())
     }
+
+    private fun because(outcome: PairScoreOutcome): String = outcome.missingBecause?.let { ": $it" }.orEmpty()
 
     /**
      * What one ladder rung produced. Replaces a nullable score list, which collapsed three very
@@ -832,19 +830,23 @@ class PerceptualQualityProber(private val context: Context) {
         sourceUri: Uri,
         durationMs: Long,
         phase: String,
-        windowUs: Long = QualityProbePolicy.BASE_WINDOW_US
+        windowUs: Long = QualityProbePolicy.BASE_WINDOW_US,
+        // Probe and certification pass the same rate, so both plan the same windows.
+        sourceFps: Double = 0.0
     ): ProbeWindowPlanner.Plan =
         withContext(Dispatchers.IO) {
             val index = MediaExtractorSyncIndex.open(context, sourceUri, fallbackDurationUs = durationMs * 1000L)
             try {
-                val plan = ProbeWindowPlanner.plan(durationMs * 1000L, index, windowUs)
+                val farthestUs = ProbeWindowPlanner.farthestLeadInUs(index?.width ?: 0, index?.height ?: 0, sourceFps)
+                val plan = ProbeWindowPlanner.plan(durationMs * 1000L, index, windowUs, farthestUs)
                 DiagLog.i(
                     TAG,
                     "window plan; windowMs=${windowUs / 1000}; windows=" + plan.windows.joinToString(",") {
                         "[${it.startUs / 1000}..${it.endUs / 1000}ms clip@${it.clipStartUs / 1000}ms ${it.anchor}]"
                     } + (if (plan.unplaceable.isEmpty()) "" else "; unplaceable=" + plan.unplaceable.joinToString(",") {
                         "${it.wantedStartUs / 1000}ms(${it.reason})"
-                    }) + "; phase=$phase"
+                    } + "; farthestLeadInMs=${farthestUs / 1000}") +
+                        (plan.pictureEndUs?.let { "; the picture ends at ${it / 1000}ms of ${durationMs}ms" } ?: "") + "; phase=$phase"
                 )
                 plan
             } finally {
@@ -885,7 +887,7 @@ class PerceptualQualityProber(private val context: Context) {
     ): String {
         if (!VmafNative.isAvailable) return "self-check: VMAF is not available on this device build"
         val plan = planWindows(sourceUri, durationMs, phase = "self-check")
-        if (plan.windows.isEmpty()) return "self-check: no window could be placed (clip too short or no keyframe in reach)"
+        if (plan.windows.isEmpty()) return "self-check: no window could be placed (${plan.incomplete() ?: TOO_SHORT})"
         val certWindows = plan.windows.map { it.scoreWindowForCertification() }
         val lines = mutableListOf<String>()
         fun describe(label: String, outcome: PairScoreOutcome, expectIdentical: Boolean = false) {
@@ -902,8 +904,8 @@ class PerceptualQualityProber(private val context: Context) {
                 is PairScoreOutcome.MisalignmentRejected -> "misaligned: ${outcome.reason}"
                 is PairScoreOutcome.Incomplete ->
                     "partial: ${outcome.scored.size} of ${outcome.plannedWindows} windows scored; " +
-                        outcome.scored.joinToString("; ") { w -> "%.2f/%.2f/%.2f".format(java.util.Locale.US, w.mean, w.p5, w.min) }
-                PairScoreOutcome.Unavailable -> "unavailable"
+                        outcome.scored.joinToString("; ") { w -> "%.2f/%.2f/%.2f".format(java.util.Locale.US, w.mean, w.p5, w.min) } + because(outcome)
+                is PairScoreOutcome.Unavailable -> "unavailable" + because(outcome)
             }
             lines += "$label: $text"
             DiagLog.i(TAG, "self-check $label: $text")
@@ -915,8 +917,11 @@ class PerceptualQualityProber(private val context: Context) {
         try {
             val remuxed = withContext(Dispatchers.IO) {
                 runCatching {
+                    // The turn is the muxer's to write, not part of the track format it is handed. Without
+                    // it the copy of an upright video lay on its side: "1080x1808 vs 1808x1080", no scores.
+                    val turned = YuvFrameReader.displayGeometry(context, sourceUri)?.third
                     compress.joshattic.us.Mp4MetadataRemuxer.remuxSourceWithoutReencode(
-                        context, sourceUri, remux, compress.joshattic.us.VideoMetadataSnapshot()
+                        context, sourceUri, remux, compress.joshattic.us.VideoMetadataSnapshot(rotationDegrees = turned)
                     )
                 }
             }
@@ -973,16 +978,15 @@ class PerceptualQualityProber(private val context: Context) {
         onWindowScored: ((done: Int, total: Int) -> Unit)? = null,
         traceRequest: FrameTraceRequest? = null
     ): PairScoreOutcome {
-        if (!VmafNative.isAvailable) return PairScoreOutcome.Unavailable
+        if (!VmafNative.isAvailable) return PairScoreOutcome.Unavailable("vmaf unavailable")
         val windowUs = QualityProbePolicy.windowDurationUs(sourceFps)
-        if (QualityProbePolicy.probeWindows(durationMs * 1000L, windowUs).isEmpty()) return PairScoreOutcome.Unavailable
+        if (QualityProbePolicy.probeWindows(durationMs * 1000L, windowUs).isEmpty()) return PairScoreOutcome.Unavailable(TOO_SHORT)
         // The SAME windows the ladder scored (same frame-rate-sized length), so probe and
         // certification scores of one file compare frame for frame; and each window follows a
         // source keyframe, so the reference decode does not have to run from a keyframe minutes earlier.
-        val plan = planWindows(sourceUri, durationMs, phase = "cert", windowUs = windowUs)
-        if (plan.unplaceable.isNotEmpty()) return PairScoreOutcome.Unavailable
+        val plan = planWindows(sourceUri, durationMs, phase = "cert", windowUs = windowUs, sourceFps = sourceFps)
+        plan.incomplete()?.let { return PairScoreOutcome.Unavailable(it) }
         val windows = plan.windows.map { it.scoreWindowForCertification() }
-        if (windows.isEmpty()) return PairScoreOutcome.Unavailable
         onWindowScored?.invoke(0, windows.size)
         val scoringJob = currentCoroutineContext()[Job]
         return withContext(Dispatchers.IO) {

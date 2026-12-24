@@ -61,6 +61,16 @@ class EncoderExperimentMigrationTest {
         assertEquals(";bf0", EncoderExperiments.learningKeySuffixForPreferences(prefs))
     }
 
+    /** Left on until turned off by hand, this switch had kept 4.51 GB of clips by Dec 8 2026. */
+    @Test
+    fun keepingClipsLastsForOneBatch() {
+        val values = mutableMapOf<String, Any>("retain_encoded_candidates" to true)
+        val prefs = preferences(values)
+        assertTrue("the batch that starts now keeps its clips", EncoderExperiments.consumeRetainCandidates(prefs))
+        assertFalse("and the switch is off for the next one", EncoderExperiments.retainCandidatesArmed(prefs))
+        assertFalse(EncoderExperiments.consumeRetainCandidates(prefs))
+    }
+
     // Only the Android preference storage boundary is replaced; the real migration and key
     // selection execute above. Apply updates atomically, as SharedPreferences does in memory.
     private fun preferences(values: MutableMap<String, Any>): SharedPreferences {

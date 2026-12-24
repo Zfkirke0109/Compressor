@@ -11,9 +11,11 @@ package compress.joshattic.us
  *    comparator names that exact pattern ([MediaTimelineEvidence.Result.firstVideoPtsToRestoreUs]).
  *  - Media3's muxer writes the edit of a copied AAC track on a movie timescale of 1/10,000 s, which
  *    the platform reads as end padding the source does not have
- *    ([AudioTrackIdentity.Outcome.differsOnlyInEndPadding]). The platform's own muxer writes the
- *    track without it: on the S26 the padding read 2 samples in Media3's file and 0, the source's
- *    value, after the metadata remux.
+ *    ([AudioTrackIdentity.Outcome.differsOnlyInEndPadding]). Since December 2026 that is put right
+ *    in the finished file itself ([AudioEndPadding]), to the sample and for any padding, and a
+ *    candidate comes here for it only when that could not be done. The platform's muxer rounds
+ *    differently: on the S26 the padding read 2 samples in Media3's file and 0, the source's value,
+ *    after the metadata remux. The same line is written into the file this rewrite makes.
  *
  * Neither is a tolerance. The rewritten file goes back through every check unchanged, and one that
  * still differs keeps the original.

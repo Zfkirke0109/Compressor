@@ -47,6 +47,21 @@ class KeepOriginalMessagesTest {
     }
 
     @Test
+    fun aFileThatCouldNotBeSampledSaysWhatStoodInTheWay() {
+        fun basis(detail: String?) = KeepOriginalMessages.basis(
+            evidencePreferred = false, probedRatios = emptyList(), probeDetail = detail, pixelCertifiableBlockReason = null
+        )
+        assertEquals("Basis: heuristic. This file was not pixel-measured (clip too short to probe).", basis("clip too short to probe"))
+        assertEquals("Basis: heuristic. This file was not pixel-measured (no probe ran).", basis(null))
+        // Two windows without a keyframe are one line, and the first of them is told in full.
+        val why = "the video could not be sampled everywhere it has to be: no keyframe close enough to 11:33: " +
+            "the last one before it is at 4:33 and there is none after it; no keyframe close enough to 18:30: the last one before it is at 4:33 and there is none after it"
+        val text = basis(why)
+        assertTrue(text, "no keyframe close enough to 11:33: the last one before it is at 4:33 and there is none after it" in text)
+        assertTrue(text, text.length < 300)
+    }
+
+    @Test
     fun hdrNamesTheMissingModel() {
         val b = KeepOriginalMessages.basis(false, emptyList(), null, CertificationStatus.SKIPPED_HDR)
         assertEquals("Basis: heuristic. This file cannot be pixel-measured on this device: HDR has no validated quality model.", b)

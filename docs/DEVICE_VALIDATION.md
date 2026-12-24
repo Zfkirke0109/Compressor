@@ -16,6 +16,7 @@ Sections 1–5 describe the earlier S23 Ultra validation plan. Sections 6–12 d
 | Media3's MP4 parser hands on only the samples a source's edit list presents, and the app's reading of an edit list matches it sample for sample | `Media3ParserParityTest` (Media3 1.11.0's own `Mp4Extractor` run on the JVM over 1,558 edit shapes of a synthetic source) |
 | With audio present Media3's muxer moves the first video timestamp to zero and no other, which is the pattern the first timestamp repair recognises and undoes | `Media3MuxerObservationTest` (Media3 1.11.0's own `MuxerWrapper` and default muxer run on the JVM, read back, and held against `MediaTimelineEvidence.compare`) |
 | A copied AAC track keeps every packet, its AudioSpecificConfig and its encoder delay through Media3's muxer; its padding follows a rounded edit | `Media3MuxerObservationTest` |
+| A sound edit that ends up to a millisecond late costs Media3 the first packets; shown the longest length it accepts, it keeps all of them, and the finished file can be given the source's end | `Mp4AudioEditTest` (Media3 1.11.0's own parser and muxer on the JVM, over 400 random edits; the platform's reading is computed from AOSP's `MPEG4Extractor`) |
 
 ## 2. What only the phone can show
 
@@ -462,6 +463,31 @@ had not run on a phone** at this build. The S26 run above shows the padding rest
 metadata remux, which is the same muxer; the default device checks now print what the repair's own
 rewrite gives (`b287-timeline … endPaddingRepair …`), and on v1.6.311 it gave identical audio (§9).
 
+**Changed in December, from the December 8 capture.** Its batches hold 16 finished encodes refused
+for "decoder configuration differs". Two causes, neither of them the encode:
+
+- *Packets lost on the way in.* Two files of 25 and 26 minutes, 645 MB and 610 MB once encoded, lost
+  two sound packets each and their 2,048-sample delay, five times in all. Media3's parser keeps the
+  packets before the start of a sound edit only if the edit ends no later than two samples past the
+  track. An edit whose length was rounded up to a whole millisecond ends up to 48 samples late, and
+  Media3 then reads it as a cut. `Mp4AudioEditTest` reproduces it with Media3's own parser: 2,048
+  samples of delay and a length 10 µs past the limit give 374 packets of 376 and no delay. The app
+  now shows Media3 the longest length it accepts, through the data source it already reads the export
+  with; every packet arrives and the finished file is compared with the unchanged source.
+- *The end of the sound rounded on the way out.* Both muxers write an edit's length to 1/10,000 s,
+  so the platform's muxer can lose a source's padding just as Media3's can add one. Four short clips
+  still differed after the metadata remux, where the rewrite above was no help. The app now writes
+  the source's padding into the finished file itself (`AudioEndPadding`, `Mp4AudioEdit.endBefore`),
+  by giving the movie the sound's own timescale. Nothing else in the file changes length by more than
+  half a sample. The rewrite with the platform's muxer stays as the fallback for a file this refuses.
+
+The rule is the same: the finished file passes only when its sound is the source's, packet for
+packet, under the configuration the platform reads. The record of the encode's own `finalize` stage
+carries `restoredAudioEndPadding` with the padding before and the source's, and `soundEditShown` when
+Media3 was shown another edit length. On the phone
+`EditListTimelineDeviceTest.aSoundEditThatEndsLateKeepsEveryPacketAndTheSourcesEnd` runs both on one
+file. **It has not run on a phone yet.**
+
 **The fallback check** (`--fallback`, the same phone and build, a clip from the normal profile).
 All three batches made a real first full encode (encoded, finalized and structurally verified)
 and the test refused it; in each, the refusal was recorded as `test_rejected`, nothing
@@ -665,7 +691,9 @@ What runs, and what each case shows:
 The fixture is 12 s of 1080p30 H.264 without B-frames and mono AAC whose 575,488 samples are a
 whole number of frames, written on a 48 kHz movie timescale: encoder delay 1,024 and end padding 0
 exactly, which `test_safe_copy_harness.py` reads back from the file. Media3's muxer writes such a
-track's edit on a 1/10,000 s timescale, which the platform reads as 2 samples of padding.
+track's edit on a 1/10,000 s timescale, which the platform reads as 2 samples of padding. Builds
+from December 2026 on put the source's padding back into the file Media3 wrote, without rewriting
+it; the case accepts either way of restoring it.
 
 The harness itself is tested against a fake phone (`scripts/device/test_safe_copy_harness.py`):
 staging, exclusive create, a source changing mid-copy, free space, verification, the explicit

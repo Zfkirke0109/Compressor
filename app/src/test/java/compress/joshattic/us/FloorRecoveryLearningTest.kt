@@ -35,7 +35,7 @@ class FloorRecoveryLearningTest {
 
     private fun recovery(vararg windows: WindowScore?): PairScoreOutcome =
         VmafPairScorer.collectWindows(windows.toList(), null) { window ->
-            if (window == null) VmafPairScorer.WindowOutcome.Unavailable else VmafPairScorer.WindowOutcome.Scored(window)
+            if (window == null) VmafPairScorer.WindowOutcome.Unavailable("decoder stalled") else VmafPairScorer.WindowOutcome.Scored(window)
         }
 
     /** Applies the rule to a fresh engine; returns the kind and the store's contents afterwards. */

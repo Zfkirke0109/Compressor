@@ -28,9 +28,10 @@ import java.io.File
  *  a. Copy mode. The fixture's AAC track has an encoder delay of 1,024 samples and an end padding
  *     of 0 written exactly (a 48 kHz movie timescale); Media3's muxer writes the copied track's edit
  *     on a 1/10,000 s timescale, which the platform reads as end padding the source does not have.
- *     With no location to write, the metadata remux is skipped, so the candidate reaches the
- *     end padding repair (CandidateContainerRepair) as Media3 wrote it. The case passes only if
- *     a smaller candidate was repaired and then verified, certified and accepted.
+ *     With no location to write, the metadata remux is skipped, so the source's padding has to be
+ *     put into the file Media3 wrote (AudioEndPadding, or the rewrite of CandidateContainerRepair
+ *     that builds before December 2026 made). The case passes only if a smaller candidate had it
+ *     restored and was then verified, certified and accepted.
  *  b. Replacement of a disposable copy (C) of the fixture, with Replace Originals and Backup before
  *     replace on: the backup must be published and read back as the fixture before C is staged and
  *     written, and C must then hold the accepted output.

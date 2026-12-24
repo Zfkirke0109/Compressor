@@ -920,9 +920,10 @@ def audio_packet_differences(session: dict[str, Any]) -> list[dict[str, Any]]:
 
     `endPaddingOnly`: the copy is the source's audio in everything but the end padding the
     platform reads for it (Media3's muxer writes a copied AAC track's edit on a 1/10,000 s
-    timescale). That is still a difference and the verifier refuses it; it is the one the app's
-    rewrite of the container puts right (a `finalize` stage with operation
-    `restore_audio_end_padding`, or the first timestamp repair with `restoredAudioEndPadding`).
+    timescale). That is still a difference and the verifier refuses it; it is the one the app
+    puts right in the finished file (`restoredAudioEndPadding` on a `finalize` stage: the encode's
+    own from December 2026 on, before that a rewrite with operation `restore_audio_end_padding` or
+    the first timestamp repair's).
     Taken from the record's own `differsOnlyInEndPadding` when the build wrote it, else from the
     fields: the same number of packets, no packet differing in bytes, flags or time, and the
     padding the only configuration field that differs.

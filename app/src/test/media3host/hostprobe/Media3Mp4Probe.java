@@ -172,7 +172,8 @@ public final class Media3Mp4Probe {
      * The file's video and audio tracks in plain JDK types, keyed "video" and "audio": timesUs
      * (long[], emission order), payloadDigests (String[], SHA-256 of each sample), codecData
      * (hex of each initialization buffer), mime, encoderDelay and encoderPadding (Integer; the
-     * gapless values Media3 derives from an audio edit list, or -1 when it has none).
+     * gapless values Media3 derives from an audio edit list, or -1 when it has none), pixelRatio
+     * (Float; how wide a pixel is drawn for its height) and size ("width x height", as coded).
      */
     public static Map<String, Map<String, Object>> describe(byte[] file) throws Exception {
         Map<String, Map<String, Object>> described = new LinkedHashMap<>();
@@ -195,6 +196,8 @@ public final class Media3Mp4Probe {
             one.put("mime", track.format.sampleMimeType);
             one.put("encoderDelay", track.format.encoderDelay);
             one.put("encoderPadding", track.format.encoderPadding);
+            one.put("pixelRatio", track.format.pixelWidthHeightRatio);
+            one.put("size", track.format.width + "x" + track.format.height);
             described.put(track.kind(), one);
         }
         return described;

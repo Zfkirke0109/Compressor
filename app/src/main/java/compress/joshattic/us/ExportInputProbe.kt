@@ -1,6 +1,8 @@
 package compress.joshattic.us
 
 import android.net.Uri
+import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
@@ -10,10 +12,14 @@ import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.extractor.Extractor
 import androidx.media3.extractor.ExtractorInput
+import androidx.media3.extractor.ExtractorOutput
 import androidx.media3.extractor.ExtractorsFactory
 import androidx.media3.extractor.ForwardingExtractor
+import androidx.media3.extractor.ForwardingExtractorOutput
 import androidx.media3.extractor.ForwardingExtractorsFactory
+import androidx.media3.extractor.ForwardingTrackOutput
 import androidx.media3.extractor.PositionHolder
+import androidx.media3.extractor.TrackOutput
 import androidx.media3.extractor.amr.AmrExtractor
 import androidx.media3.extractor.ts.AdtsExtractor
 import java.util.concurrent.atomic.AtomicInteger
@@ -31,9 +37,21 @@ import java.util.concurrent.atomic.AtomicLong
  * It also watches the extractors (see [SourceParseFailure]): the first error Media3's loader will
  * never recover from is kept in [parseFailure] and handed to [onFatalParse], because in an export
  * Media3 itself never reports it.
+ *
+ * And it changes two things on the way through:
+ *  - A source whose pixels are not square is handed on as if they were, so that Media3 encodes the
+ *    picture it was given instead of a resampled one of another size ([PixelShape]). What the
+ *    source really said is kept in [sourcePixels], for the export's owner to write into the
+ *    finished file.
+ *  - Where the length of the sound's edit would cost Media3 the first packets, it reads
+ *    [soundEdit] there instead ([Mp4AudioEdit]). The file itself is never written.
  */
 @androidx.annotation.OptIn(UnstableApi::class)
-class ExportInputProbe(private val upstream: DataSource.Factory) : DataSource.Factory {
+class ExportInputProbe(
+    private val upstream: DataSource.Factory,
+    /** For the one file this export reads; null for nearly every file. */
+    private val soundEdit: Mp4AudioEdit.Shown? = null
+) : DataSource.Factory {
 
     private val opens = AtomicInteger()
     private val closes = AtomicInteger()
@@ -50,6 +68,10 @@ class ExportInputProbe(private val upstream: DataSource.Factory) : DataSource.Fa
 
     /** The first read error the loader will not recover from; see [SourceParseFailure]. */
     @Volatile var parseFailure: SourceParseFailure? = null
+        private set
+
+    /** How the source declares its first video track's picture, as Media3 read it; null until then. */
+    @Volatile var sourcePixels: SourcePixels? = null
         private set
 
     /** Read errors Media3 retries by itself. Counted only, for the capture. */
@@ -129,9 +151,15 @@ class ExportInputProbe(private val upstream: DataSource.Factory) : DataSource.Fa
         private fun watch(extractor: Extractor): Extractor = WatchedExtractor(extractor)
     }
 
-    /** Only `read` is observed; every other call, and the error itself, pass through unchanged. */
+    /**
+     * `read` is observed and the output's video format is adjusted ([OwnPixelGrid]); every other
+     * call, and the error itself, pass through unchanged.
+     */
     private inner class WatchedExtractor(delegate: Extractor) : ForwardingExtractor(delegate) {
         private val name = delegate.underlyingImplementation.javaClass.simpleName
+
+        override fun init(output: ExtractorOutput) =
+            super.init(OwnPixelGrid(output) { if (sourcePixels == null) sourcePixels = it })
 
         override fun read(input: ExtractorInput, seekPosition: PositionHolder): Int {
             try {
@@ -144,6 +172,9 @@ class ExportInputProbe(private val upstream: DataSource.Factory) : DataSource.Fa
     }
 
     private inner class Probed(private val delegate: DataSource) : DataSource {
+        /** Where in the file the next byte read comes from. */
+        private var filePosition = 0L
+
         override fun addTransferListener(transferListener: TransferListener) =
             delegate.addTransferListener(transferListener)
 
@@ -152,6 +183,7 @@ class ExportInputProbe(private val upstream: DataSource.Factory) : DataSource.Fa
             lastOpenPosition = dataSpec.position
             lastOpenLength = dataSpec.length
             lastOpenAtMs = System.currentTimeMillis()
+            filePosition = dataSpec.position
             return delegate.open(dataSpec)
         }
 
@@ -161,6 +193,8 @@ class ExportInputProbe(private val upstream: DataSource.Factory) : DataSource.Fa
                 val n = delegate.read(buffer, offset, length)
                 lastReadResult = n
                 if (n > 0) {
+                    soundEdit?.over(buffer, offset, n, filePosition)
+                    filePosition += n
                     bytes.addAndGet(n.toLong())
                     lastByteAtMs = System.currentTimeMillis()
                 }
@@ -178,6 +212,33 @@ class ExportInputProbe(private val upstream: DataSource.Factory) : DataSource.Fa
             closes.incrementAndGet()
             lastCloseAtMs = System.currentTimeMillis()
             delegate.close()
+        }
+    }
+}
+
+/**
+ * Hands each video format on with square pixels, whatever the source declares, and reports what it
+ * did declare ([PixelShape] says why). Everything else passes through.
+ */
+@androidx.annotation.OptIn(UnstableApi::class)
+internal class OwnPixelGrid(
+    output: ExtractorOutput,
+    private val onPixels: (SourcePixels) -> Unit
+) : ForwardingExtractorOutput(output) {
+
+    override fun track(id: Int, type: Int): TrackOutput {
+        val track = super.track(id, type)
+        if (type != C.TRACK_TYPE_VIDEO) return track
+        return object : ForwardingTrackOutput(track) {
+            override fun format(format: Format) {
+                val shape = PixelShape.ofRatio(format.pixelWidthHeightRatio)
+                onPixels(SourcePixels(shape ?: PixelShape.SQUARE, format.rotationDegrees))
+                // A ratio that is no fraction is left to Media3: the encode is then another size
+                // than the source, and the verifier refuses it for that.
+                super.format(
+                    if (shape == null || shape.isSquare) format else format.buildUpon().setPixelWidthHeightRatio(1f).build()
+                )
+            }
         }
     }
 }

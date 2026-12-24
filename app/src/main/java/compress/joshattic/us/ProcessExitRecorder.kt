@@ -63,6 +63,21 @@ object ProcessExitPlan {
      */
     fun isFailure(reason: Int): Boolean = reason in setOf(4, 5, 6, 7)
 
+    /**
+     * Why the app closed, for the user whose batch it interrupted. Null when Android's reason says
+     * nothing they could use.
+     */
+    fun explanation(reason: Int): String? = when (reason) {
+        3 -> "Android closed the app to free memory."
+        4, 5 -> "The app crashed."
+        6 -> "The app stopped responding, so it was closed."
+        8 -> "Android closed the app because one of its permissions changed."
+        9 -> "Android closed the app for using too much power or memory."
+        10, 11 -> "The app was closed."
+        16 -> "The app was updated."
+        else -> null
+    }
+
     /** Only records newer than the last one already written, oldest first. */
     fun <T> unseen(records: List<T>, timestampOf: (T) -> Long, lastSeenTimestamp: Long): List<T> =
         records.filter { timestampOf(it) > lastSeenTimestamp }.sortedBy(timestampOf)
@@ -89,6 +104,16 @@ object ProcessExitRecorder {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
         runCatching { record(context.applicationContext) }
             .onFailure { Log.w(TAG, "could not read process exit reasons: ${it.message}") }
+    }
+
+    /** Android's reason for the end of this app's previous process; null when it has none on record. */
+    fun lastExitReason(context: Context): Int? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        return runCatching {
+            context.getSystemService(ActivityManager::class.java)
+                ?.getHistoricalProcessExitReasons(null, 0, 8)
+                ?.firstOrNull { it.processName == context.packageName }?.reason
+        }.getOrNull()
     }
 
     @RequiresApi(Build.VERSION_CODES.R)

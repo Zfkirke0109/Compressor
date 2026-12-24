@@ -13,16 +13,18 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.activity.viewModels
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -32,6 +34,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -39,15 +42,17 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import compress.joshattic.us.ui.theme.CompressorTheme
 import java.io.File
+import java.text.DateFormat
 import java.util.ArrayList
+import java.util.Date
 
 class BatchMainActivity : ComponentActivity() {
-    private val viewModel by viewModels<BatchCompressorViewModel>()
+    // The process's, not this screen's: a batch goes on when its screen closes (CompressorApplication).
+    private val viewModel by lazy { (application as CompressorApplication).batchViewModel() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val startupIntent = intent
         setContent {
             CompressorTheme {
                 BatchCompressorScreen(
@@ -56,7 +61,10 @@ class BatchMainActivity : ComponentActivity() {
                 )
             }
         }
-        consumeIncomingVideos(startupIntent, fromActivityCreation = true)
+        consumeIncomingVideos(
+            intent,
+            isReplay = savedInstanceState != null || (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
+        )
         // Diagnostics-only: logs real encoder capabilities once per process in debug builds.
         EncoderCapabilityDiagnostics.dumpOnceInBackground(this)
     }
@@ -64,11 +72,11 @@ class BatchMainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        consumeIncomingVideos(intent, fromActivityCreation = false)
+        consumeIncomingVideos(intent, isReplay = false)
     }
 
-    private fun consumeIncomingVideos(intent: Intent?, fromActivityCreation: Boolean) {
-        viewModel.receiveSharedVideos(this, extractIncomingVideoUris(intent), fromActivityCreation)
+    private fun consumeIncomingVideos(intent: Intent?, isReplay: Boolean) {
+        viewModel.receiveSharedVideos(this, extractIncomingVideoUris(intent), isReplay)
     }
 
     @Suppress("DEPRECATION")
@@ -118,9 +126,7 @@ private fun BatchCompressorScreen(
     val metadataAccessLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
         onResult = { granted ->
-            if (granted && state.items.isNotEmpty()) {
-                viewModel.loadUris(context, state.items.map { it.sourceUri })
-            }
+            if (granted) viewModel.refreshSourceMetadata(context)
             if (granted && pickAfterMetadataGrant) {
                 pickVideos.launch(arrayOf("video/*"))
             }
@@ -130,9 +136,16 @@ private fun BatchCompressorScreen(
     val requestOriginalMediaAccess = {
         if (needsOriginalMediaLocationPermission(context)) {
             metadataAccessLauncher.launch(Manifest.permission.ACCESS_MEDIA_LOCATION)
-        } else if (state.items.isNotEmpty()) {
-            viewModel.loadUris(context, state.items.map { it.sourceUri })
+        } else {
+            viewModel.refreshSourceMetadata(context)
         }
+    }
+    // The answer changes nothing about the run: it starts either way, and from the next second on its
+    // progress is visible outside the app if the user allowed that.
+    val notificationAccess = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    val startRun: (() -> Unit) -> Unit = { start ->
+        start()
+        if (needsNotificationPermission(context)) notificationAccess.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 
     LaunchedEffect(Unit) {
@@ -148,116 +161,112 @@ private fun BatchCompressorScreen(
             )
         }
     ) { innerPadding ->
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding),
-            contentPadding = PaddingValues(20.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            item {
-                OutlinedCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
-                ) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text(state.deviceProfile, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                        Text(
-                            "Default is Perceptually Lossless: keep 4K as 4K, keep source FPS/audio, and fall back to Remux Only if safety cannot be verified.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Button(
-                            onClick = {
-                                if (needsOriginalMediaLocationPermission(context)) {
-                                    pickAfterMetadataGrant = true
-                                    metadataAccessLauncher.launch(Manifest.permission.ACCESS_MEDIA_LOCATION)
-                                } else {
-                                    pickVideos.launch(arrayOf("video/*"))
+        // Before a run the settings are what the screen is for. Once there are results they are in the
+        // way: with the diagnostics they stood several screens tall between the top and the videos.
+        val resultsOnScreen = state.isCompressing || state.items.any { !it.isAlreadyCompressed && it.terminalResult != null }
+        var showSettings by rememberSaveable(resultsOnScreen) { mutableStateOf(!resultsOnScreen) }
+        var showDiagnostics by rememberSaveable { mutableStateOf(false) }
+        val diagnostics = remember { DiagnosticsCardState() }
+        val listState = rememberLazyListState()
+        var following by rememberSaveable { mutableStateOf(false) }
+        // Moving the list by hand means looking at something else: following lets go.
+        val draggedByHand by listState.interactionSource.collectIsDraggedAsState()
+        LaunchedEffect(draggedByHand) { if (draggedByHand) following = false }
+        LaunchedEffect(following, state.activeIndex) {
+            if (following && state.activeIndex >= 0) {
+                listState.animateScrollToItem(BatchListLayout.positionOf(state, state.activeIndex))
+            }
+        }
+        val pickOthers = {
+            if (needsOriginalMediaLocationPermission(context)) {
+                pickAfterMetadataGrant = true
+                metadataAccessLauncher.launch(Manifest.permission.ACCESS_MEDIA_LOCATION)
+            } else {
+                pickVideos.launch(arrayOf("video/*"))
+            }
+        }
+        // What would lose copies that only the app holds, asked about before it is done.
+        var asking by remember { mutableStateOf<Pair<UnsavedCopiesText.Action, () -> Unit>?>(null) }
+        val unlessCopiesAreLost: (UnsavedCopiesText.Action, () -> Unit) -> Unit = { action, proceed ->
+            if (state.hasUnsavedCopies) asking = action to proceed else proceed()
+        }
+        asking?.let { (action, proceed) ->
+            UnsavedCopiesDialog(
+                text = UnsavedCopiesText.of(state.unsavedCopyCount, action),
+                onSave = { asking = null; viewModel.saveAllCopiesToGallery(context) },
+                onProceed = { asking = null; proceed() },
+                onDismiss = { asking = null }
+            )
+        }
+
+        Column(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+            if (state.isCompressing) {
+                RunHeaderBar(state, following, onFollow = { following = it }, onStop = viewModel::cancelCompression)
+            }
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentPadding = PaddingValues(20.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                BatchListLayout.blocksAboveVideos(state).forEach { block ->
+                    item(key = block.name) {
+                        when (block) {
+                            ListBlock.SELECTION -> SelectionCard(
+                                state = state,
+                                onSelect = { unlessCopiesAreLost(UnsavedCopiesText.Action.SELECT_OTHERS, pickOthers) },
+                                onOpenPending = {
+                                    unlessCopiesAreLost(UnsavedCopiesText.Action.SELECT_OTHERS) { viewModel.openPendingVideos(context) }
                                 }
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            enabled = !state.selectionBusy
-                        ) {
-                            Text(if (state.items.isEmpty()) "Select videos with write access" else "Select different videos")
-                        }
-                        if (state.pendingVideoUris.isNotEmpty()) {
-                            val count = state.pendingVideoUris.size
-                            Text(
-                                if (state.hasUnsavedCopies) "Save any copies you want before opening the next selection."
-                                else "Another video selection is waiting.",
-                                style = MaterialTheme.typography.bodySmall
                             )
-                            OutlinedButton(
-                                onClick = { viewModel.openPendingVideos(context) },
-                                enabled = !state.selectionBusy,
-                                modifier = Modifier.fillMaxWidth()
-                            ) { Text("Open next selection ($count)") }
-                        }
-                    }
-                }
-            }
-
-            item { BatchSettingsCard(state, viewModel, context, requestOriginalMediaAccess) }
-            item {
-                DiagnosticsExportCard(
-                    context,
-                    state.isCompressing,
-                    state.items.any { !it.isAlreadyCompressed },
-                    state.isSelfChecking,
-                    viewModel::runScorerSelfCheck,
-                    viewModel::resetLearnedProfiles
-                )
-            }
-            if (state.items.isNotEmpty()) {
-                item { BatchSummaryCard(state) }
-                item { PreservationReportCard(state) }
-                state.batchMetrics?.let { metrics ->
-                    item { BatchMetricsCard(metrics) }
-                }
-                if (!state.selectionBusy && state.highQualityRetryCount > 0) {
-                    item {
-                        HighQualityRetryCard(
-                            count = state.highQualityRetryCount,
-                            onRetry = { viewModel.retryUnshrunkAsHighQuality(context) }
-                        )
-                    }
-                }
-            }
-
-            state.statusMessage?.let { message ->
-                item { Text(message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary) }
-            }
-            state.errorMessage?.let { message ->
-                item { Text(message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error) }
-            }
-
-            if (state.items.isNotEmpty()) {
-                item {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Button(
-                            onClick = { viewModel.startCompression(context) },
-                            modifier = Modifier.weight(1f),
-                            enabled = !state.selectionBusy
-                        ) { Text("Compress ${state.items.size}") }
-                        OutlinedButton(
-                            onClick = { viewModel.cancelCompression() },
-                            modifier = Modifier.weight(1f),
-                            enabled = state.isCompressing
-                        ) { Text("Cancel") }
-                    }
-                }
-
-                if (state.hasOutputs) {
-                    item {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            OutlinedButton(
-                                onClick = { viewModel.saveAllCopiesToGallery(context) },
-                                modifier = Modifier.weight(1f),
-                                enabled = !state.selectionBusy
-                            ) { Text(if (state.isSavingCopies) "Saving copies…" else "Save copies") }
-                            OutlinedButton(
-                                onClick = {
+                            ListBlock.STOPPED_RUN -> state.stoppedRun?.let { stopped ->
+                                StoppedRunCard(
+                                    stopped = stopped,
+                                    state = state,
+                                    onResume = { startRun { viewModel.resumeStoppedRun(context) } },
+                                    onDismiss = viewModel::dismissStoppedRun
+                                )
+                            }
+                            ListBlock.SETTINGS -> BatchSettingsCard(
+                                state, viewModel, context, showSettings, onToggle = { showSettings = !showSettings }, requestOriginalMediaAccess
+                            )
+                            ListBlock.DIAGNOSTICS -> DiagnosticsExportCard(
+                                context,
+                                diagnostics,
+                                shareScope,
+                                showDiagnostics,
+                                { showDiagnostics = !showDiagnostics },
+                                state.isCompressing,
+                                state.items.any { !it.isAlreadyCompressed },
+                                state.isSelfChecking,
+                                viewModel::runScorerSelfCheck,
+                                viewModel::resetLearnedProfiles
+                            )
+                            ListBlock.SUMMARY -> BatchSummaryCard(state)
+                            ListBlock.HIGH_QUALITY_OFFER -> HighQualityRetryCard(
+                                count = state.highQualityRetryCount,
+                                onRetry = { startRun { viewModel.retryUnshrunkAsHighQuality(context) } }
+                            )
+                            ListBlock.STATUS -> Text(
+                                state.statusMessage.orEmpty(),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            ListBlock.ERROR -> Text(
+                                state.errorMessage.orEmpty(),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                            ListBlock.START -> StartButton(state) {
+                                val start = { startRun { viewModel.startCompression(context) } }
+                                // Going on with the rest makes nothing again, so it deletes no copy.
+                                if (state.startsWithTheRest) start() else unlessCopiesAreLost(UnsavedCopiesText.Action.START_OVER, start)
+                            }
+                            ListBlock.OUTPUTS -> OutputActions(
+                                state = state,
+                                preparingShare = preparingShare,
+                                onSave = { viewModel.saveAllCopiesToGallery(context) },
+                                onShare = {
                                     if (!preparingShare) {
                                         preparingShare = true
                                         shareScope.launch {
@@ -268,20 +277,20 @@ private fun BatchCompressorScreen(
                                             }
                                         }
                                     }
-                                },
-                                modifier = Modifier.weight(1f),
-                                enabled = !state.selectionBusy && !preparingShare
-                            ) { Text(if (preparingShare) "Preparing…" else "Share") }
+                                }
+                            )
+                            ListBlock.CLEAR -> Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                TextButton(
+                                    onClick = { unlessCopiesAreLost(UnsavedCopiesText.Action.CLEAR) { viewModel.clear() } },
+                                    enabled = !state.selectionBusy
+                                ) { Text("Clear batch") }
+                            }
+                            ListBlock.HINT -> Text(
+                                "For true replace-original mode, pick videos inside Compressor with the file picker. Videos shared from Gallery may be read-only and may need a safe copy fallback.",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
-                    }
-                }
-
-                item {
-                    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        TextButton(
-                            onClick = { viewModel.clear() },
-                            enabled = !state.selectionBusy
-                        ) { Text("Clear batch") }
                     }
                 }
 
@@ -296,18 +305,179 @@ private fun BatchCompressorScreen(
                         replaceOriginals = state.replaceOriginals,
                         settings = BatchSettingsView(state.qualityPreset, state.codecOption, state.frameRateOption),
                         queuedCount = state.items.count { it.status == BatchItemStatus.Pending && !it.isAlreadyCompressed },
-                        onApplyRecommendation = { viewModel.applyRecommendation(item.sourceUri) }
-                    )
-                }
-            } else if (!state.isLoading) {
-                item {
-                    Text(
-                        "For true replace-original mode, pick videos inside Compressor with the file picker. Videos shared from Gallery may be read-only and may need a safe copy fallback.",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        onApplyRecommendation = { viewModel.applyRecommendation(item.sourceUri) },
+                        onCompressAgain = { again -> viewModel.compressAgain(item.sourceUri, again) }
                     )
                 }
             }
+        }
+    }
+}
+
+/** The main button. With nothing to compress it is off, and says under itself why. */
+@Composable
+internal fun StartButton(state: BatchCompressorUiState, onStart: () -> Unit) {
+    val whyNothing = StartButtonText.whyNothing(state)
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Button(onClick = onStart, modifier = Modifier.fillMaxWidth(), enabled = !state.selectionBusy && whyNothing == null) {
+            Text(StartButtonText.of(state))
+        }
+        whyNothing?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+/**
+ * The running batch at a glance, above a list that may be scrolled anywhere: which video, what is
+ * happening to it, what became of the others, and the way to stop. The Dec 8 2026 recording had
+ * none of this on screen for most of its eight minutes. In a short window, such as half of a split
+ * screen, it leaves the counts to the summary card so that the list keeps some room.
+ */
+@Composable
+internal fun RunHeaderBar(state: BatchCompressorUiState, following: Boolean, onFollow: (Boolean) -> Unit, onStop: () -> Unit) {
+    val tally = BatchTally.of(state.items)
+    // Worked out again as each video ends, not with every step of the one being worked on.
+    val timeLeft = remember(state.runClock, tally.done, tally.left) {
+        RunPace.timeLeft(state.runClock, android.os.SystemClock.elapsedRealtime(), tally.done, tally.left)
+    }
+    val header = RunHeader.of(state, timeLeft)
+    val shortWindow = LocalConfiguration.current.screenHeightDp < 480
+    Surface(tonalElevation = 3.dp, modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(header.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Text(header.activity, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                OutlinedButton(onClick = onStop) { Text("Stop") }
+            }
+            LinearProgressIndicator(progress = { header.fraction }, modifier = Modifier.fillMaxWidth())
+            if (!shortWindow) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        header.counts ?: "No video finished yet.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    FilterChip(selected = following, onClick = { onFollow(!following) }, label = { Text("Follow current video") })
+                }
+            }
+        }
+    }
+}
+
+/** Finished copies that exist only inside the app are about to go: save them, let them go, or neither. */
+@Composable
+private fun UnsavedCopiesDialog(text: UnsavedCopiesText, onSave: () -> Unit, onProceed: () -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(text.title) },
+        text = { Text(text.body) },
+        confirmButton = { TextButton(onClick = onSave) { Text("Save copies") } },
+        dismissButton = {
+            Row {
+                TextButton(onClick = onDismiss) { Text("Cancel") }
+                TextButton(onClick = onProceed) { Text(text.proceed, color = MaterialTheme.colorScheme.error) }
+            }
+        }
+    )
+}
+
+/** A card that folds to its title and one line, [folded], which says what is inside it now. */
+@Composable
+private fun FoldingCard(title: String, folded: String, open: Boolean, onToggle: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    OutlinedCard(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    if (!open) Text(folded, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                val action = if (open) "Hide" else "Show"
+                TextButton(onClick = onToggle, modifier = Modifier.semantics { contentDescription = "$action ${title.lowercase()}" }) { Text(action) }
+            }
+            if (open) content()
+        }
+    }
+}
+
+@Composable
+private fun SelectionCard(state: BatchCompressorUiState, onSelect: () -> Unit, onOpenPending: () -> Unit) {
+    OutlinedCard(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(state.deviceProfile, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Text(
+                if (state.isCompressing) {
+                    "Other videos can be selected when this batch ends or is stopped."
+                } else {
+                    "Perceptually Lossless, the default, keeps the resolution, frame rate and audio. It measures each smaller copy against the original and keeps the original when no copy comes close enough."
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Button(onClick = onSelect, modifier = Modifier.fillMaxWidth(), enabled = !state.selectionBusy) {
+                Text(if (state.items.isEmpty()) "Select videos with write access" else "Select different videos")
+            }
+            if (state.pendingVideoUris.isNotEmpty()) {
+                val count = state.pendingVideoUris.size
+                Text(
+                    if (state.hasUnsavedCopies) "Save any copies you want before opening the next selection."
+                    else "Another video selection is waiting.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                OutlinedButton(onClick = onOpenPending, enabled = !state.selectionBusy, modifier = Modifier.fillMaxWidth()) {
+                    Text("Open next selection ($count)")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OutputActions(state: BatchCompressorUiState, preparingShare: Boolean, onSave: () -> Unit, onShare: () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            OutlinedButton(onClick = onSave, modifier = Modifier.weight(1f), enabled = !state.selectionBusy) {
+                Text(if (state.isSavingCopies) "Saving copies…" else "Save copies")
+            }
+            OutlinedButton(onClick = onShare, modifier = Modifier.weight(1f), enabled = !state.selectionBusy && !preparingShare) {
+                Text(if (preparingShare) "Preparing…" else "Share")
+            }
+        }
+        if (state.isCompressing) {
+            Text(
+                "Saving and sharing open when the batch ends. Stopping it keeps every finished video.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+/**
+ * A run that ended before all its videos were done: why, what it finished, and a way to go on. Shown
+ * after a stop and after a restart alike. It says when going on will replace originals, because the
+ * settings came back with the run and the switch may be off screen.
+ */
+@Composable
+private fun StoppedRunCard(stopped: StoppedRun, state: BatchCompressorUiState, onResume: () -> Unit, onDismiss: () -> Unit) {
+    val text = StoppedRunText.of(stopped, state)
+    OutlinedCard(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(text.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSecondaryContainer)
+            Text(text.body, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSecondaryContainer)
+            Button(onClick = onResume, modifier = Modifier.fillMaxWidth()) { Text(text.action) }
+            TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text("Leave it as it is") }
         }
     }
 }
@@ -346,6 +516,101 @@ private fun HighQualityRetryCard(count: Int, onRetry: () -> Unit) {
 }
 
 /**
+ * What the app's own run evidence weighs on the device, and a way to drop the bulky part of it.
+ * [EvidenceBudget] keeps it bounded without anyone pressing the button; the button is for wanting
+ * the space back now. Records, crash reports and everything learned are never part of it.
+ */
+@Composable
+private fun EvidenceStorageSection(
+    context: Context,
+    scope: CoroutineScope,
+    isCompressing: Boolean,
+    enabled: Boolean,
+    onFreed: (String) -> Unit
+) {
+    val revision by EvidenceStorage.revision.collectAsState()
+    var usage by remember { mutableStateOf<EvidenceStorage.Usage?>(null) }
+    var freed by remember { mutableStateOf<EvidenceStorage.Freed?>(null) }
+    var confirmClear by remember { mutableStateOf(false) }
+    var clearing by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isCompressing, revision) {
+        val read = withContext(Dispatchers.IO) { EvidenceStorage.usage(context) to EvidenceStorage.lastFreed(context) }
+        usage = read.first
+        freed = read.second
+    }
+
+    Text("Storage used by diagnostics", style = MaterialTheme.typography.labelLarge)
+    Text(usage?.describe() ?: "Measuring…", style = MaterialTheme.typography.bodySmall)
+    freed?.let {
+        Text(
+            "Last cleanup freed ${DiagnosticsExportPlan.describeSize(it.bytes)} on " +
+                "${DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(it.atMs))}. " +
+                "Run history and learned results were kept.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+    OutlinedButton(
+        onClick = { confirmClear = true },
+        modifier = Modifier.fillMaxWidth(),
+        enabled = enabled && !isCompressing && !clearing && usage?.let { it.clipBytes + it.frameBytes > 0 } == true
+    ) { Text("Delete clips and frame traces, keep history") }
+    if (confirmClear) {
+        AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            title = { Text("Delete clips and frame traces?") },
+            text = {
+                Text(
+                    "Every run's records, the crash reports and everything the app has learned stay. The " +
+                        "encoded clips and per-frame traces are deleted for good, so export them first if you " +
+                        "still need them for offline scoring."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmClear = false
+                    clearing = true
+                    scope.launch {
+                        val bytes = withContext(Dispatchers.IO) { EvidenceStorage.clearEvidence(context) }
+                        clearing = false
+                        onFreed("Freed ${DiagnosticsExportPlan.describeSize(bytes)}. Run history and learned results were kept.")
+                    }
+                }) { Text("Delete") }
+            },
+            dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancel") } }
+        )
+    }
+}
+
+/**
+ * What the diagnostics card is doing, and what came of it. The screen holds this, not the card: a
+ * list drops a card that is scrolled away or folded, and an export went on with nobody left to say
+ * where the file was saved. Each notice stands beside the button it answers; they used to share one
+ * line at the foot of a card several screens tall.
+ */
+@Stable
+private class DiagnosticsCardState {
+    enum class Place { EXPORT, STORAGE, LEARNED, TERMUX }
+    data class Notice(val place: Place, val text: String, val isError: Boolean)
+
+    var busyAt by mutableStateOf<Place?>(null)
+    var notice by mutableStateOf<Notice?>(null)
+
+    @Composable
+    fun NoticeAt(place: Place) {
+        if (busyAt == place) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        notice?.takeIf { it.place == place }?.let {
+            Text(
+                it.text,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (it.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+            )
+        }
+    }
+}
+
+/**
  * Diagnostics export.
  *
  * Getting captures off this device has been the slowest part of every debugging round: the
@@ -362,16 +627,20 @@ private fun HighQualityRetryCard(count: Int, onRetry: () -> Unit) {
 @Composable
 private fun DiagnosticsExportCard(
     context: Context,
+    card: DiagnosticsCardState,
+    cardScope: CoroutineScope,
+    open: Boolean,
+    onToggle: () -> Unit,
     isCompressing: Boolean,
     hasSelection: Boolean,
     isSelfChecking: Boolean,
     onRunScorerSelfCheck: (Context) -> Unit,
     onResetLearnedProfiles: ((Result<String>) -> Unit) -> Unit
 ) {
-    val scope = rememberCoroutineScope()
-    var busy by remember { mutableStateOf(false) }
-    var message by remember { mutableStateOf<String?>(null) }
-    var isError by remember { mutableStateOf(false) }
+    val busy = card.busyAt != null
+    fun say(place: DiagnosticsCardState.Place, text: String, isError: Boolean = false) {
+        card.notice = DiagnosticsCardState.Notice(place, text, isError)
+    }
     val clipboard = LocalClipboardManager.current
     val termuxAvailability = remember { DiagnosticsExporter.termuxAvailability(context) }
 
@@ -394,54 +663,43 @@ private fun DiagnosticsExportCard(
     var confirmReset by remember { mutableStateOf(false) }
 
     fun resetLearnedProfiles() {
-        busy = true
+        card.busyAt = DiagnosticsCardState.Place.LEARNED
         onResetLearnedProfiles { result ->
-            busy = false
+            card.busyAt = null
             result.onSuccess {
                 learnedState = it
-                isError = false
-                message = "Learned profiles and measurement history reset. The next batch starts from the default targets."
+                say(DiagnosticsCardState.Place.LEARNED, "Learned profiles and measurement history reset. The next batch starts from the default targets.")
             }.onFailure {
-                isError = true
-                message = "Could not reset learned profiles: ${it.message ?: "unknown error"}"
-            }
-        }
-    }
-
-    fun report(result: DiagnosticsExporter.ExportResult) {
-        when (result) {
-            is DiagnosticsExporter.ExportResult.Written -> {
-                isError = false
-                message = "Saved ${result.displayName} " +
-                    "(${DiagnosticsExportPlan.describeSize(result.bytes)}) to " +
-                    "Downloads/${DiagnosticsExportPlan.EXPORT_SUBDIRECTORY}."
-            }
-            is DiagnosticsExporter.ExportResult.Empty -> {
-                isError = false
-                message = result.reason
-            }
-            is DiagnosticsExporter.ExportResult.Failed -> {
-                isError = true
-                message = result.reason
+                say(DiagnosticsCardState.Place.LEARNED, "Could not reset learned profiles: ${it.message ?: "unknown error"}", isError = true)
             }
         }
     }
 
     // Export reads files and spawns logcat, so it never runs on the UI thread.
-    fun runExport(block: () -> DiagnosticsExporter.ExportResult) {
-        if (busy) return
-        busy = true
-        message = null
-        scope.launch {
-            val result = withContext(Dispatchers.IO) { block() }
-            report(result)
-            busy = false
+    fun runExport(place: DiagnosticsCardState.Place = DiagnosticsCardState.Place.EXPORT, block: () -> DiagnosticsExporter.ExportResult) {
+        if (card.busyAt != null) return
+        card.busyAt = place
+        card.notice = null
+        cardScope.launch {
+            try {
+                when (val result = withContext(Dispatchers.IO) { block() }) {
+                    is DiagnosticsExporter.ExportResult.Written -> say(
+                        place,
+                        "Saved ${result.displayName} (${DiagnosticsExportPlan.describeSize(result.bytes)}) to " +
+                            "Downloads/${DiagnosticsExportPlan.EXPORT_SUBDIRECTORY}."
+                    )
+                    is DiagnosticsExporter.ExportResult.Empty -> say(place, result.reason)
+                    is DiagnosticsExporter.ExportResult.Failed -> say(place, result.reason, isError = true)
+                }
+            } finally {
+                card.busyAt = null
+            }
         }
     }
 
-    OutlinedCard(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("Diagnostics", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+    FoldingCard(
+        "Diagnostics", "Save this app's records as a ZIP, free the space they take, test the scorer, try experiments.", open, onToggle,
+        content = {
             Text(
                 "Save this app's own batch records and log to Downloads. No adb, root or PC needed, " +
                     "and it works inside Secure Folder.",
@@ -472,6 +730,7 @@ private fun DiagnosticsExportCard(
                 modifier = Modifier.fillMaxWidth(),
                 enabled = !busy
             ) { Text("Save log-only ZIP to Downloads") }
+            card.NoticeAt(DiagnosticsCardState.Place.EXPORT)
             Text(
                 "Log-only keeps the records, decisions and crash reports for the selected scope. " +
                     "Everything also includes the learned profiles and learning history. " +
@@ -503,6 +762,13 @@ private fun DiagnosticsExportCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+
+            HorizontalDivider()
+
+            EvidenceStorageSection(context, cardScope, isCompressing = isCompressing, enabled = !busy) { freed ->
+                say(DiagnosticsCardState.Place.STORAGE, freed)
+            }
+            card.NoticeAt(DiagnosticsCardState.Place.STORAGE)
 
             HorizontalDivider()
 
@@ -551,9 +817,8 @@ private fun DiagnosticsExportCard(
             Text("Encoder experiment: B-frames", style = MaterialTheme.typography.labelLarge)
             Text(
                 "Off by default. When on, probes and encodes ask the HEVC encoder for " +
-                    "${EncoderExperiments.B_FRAMES_WHEN_ENABLED} B-frames (max-bframes). The same gates judge " +
-                    "the result, and encodeResult lines carry bframes= so runs can be compared. Whether " +
-                    "this device's encoder honours the request is not yet known.",
+                    "${EncoderExperiments.B_FRAMES_WHEN_ENABLED} B-frames (max-bframes). On a Galaxy S26 Ultra it changed " +
+                    "nothing: 59 probes made with and without it in Dec 2026 had the same size and the same scores.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -607,7 +872,8 @@ private fun DiagnosticsExportCard(
             Text(
                 "Off by default. Probes and encodes request twice the source's keyframe interval (at most " +
                     "${EncoderExperiments.LONG_GOP_MAX_SECONDS.toInt()} s). Every quality check is unchanged, and this " +
-                    "setting learns separately, so it never uses or changes the ratios learned without it.",
+                    "setting learns separately, so it never uses or changes the ratios learned without it. In the Dec 2026 " +
+                    "runs on a Galaxy S26 Ultra it moved HEVC probes by about 0.1 VMAF, too little to matter.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -667,16 +933,19 @@ private fun DiagnosticsExportCard(
                 Spacer(Modifier.width(8.dp))
                 Text(if (frameTrace) "Per-frame evidence on" else "Per-frame evidence off", style = MaterialTheme.typography.bodySmall)
             }
-            var retainCandidates by remember { mutableStateOf(EncoderExperiments.isRetainCandidatesEnabled(context)) }
-            Text("Research: include encoded probe clips", style = MaterialTheme.typography.labelLarge)
-            Text("Includes the actual short videos in the exported ZIP for offline scoring. The archive will contain video content " +
-                "and can be large (512 MiB of clips per run). Use with per-frame evidence on a small selected test.", style = MaterialTheme.typography.bodySmall)
+            // Read again when a batch starts: it uses the switch up (EncoderExperiments).
+            var retainCandidates by remember(isCompressing) { mutableStateOf(EncoderExperiments.isRetainCandidatesEnabled(context)) }
+            Text("Research: keep encoded probe clips for one batch", style = MaterialTheme.typography.labelLarge)
+            Text("Keeps the actual short videos of the next batch for offline scoring, then turns itself off. The exported ZIP " +
+                "will contain video content. At most ${DiagnosticsExportPlan.describeSize(EvidenceBudget.MAX_CLIP_BYTES)} of clips stay on " +
+                "the device, for ${EvidenceBudget.CLIP_LIFETIME_MS / (24 * 60 * 60 * 1000)} days. Needs per-frame evidence on.",
+                style = MaterialTheme.typography.bodySmall)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Switch(checked = retainCandidates, enabled = canChangeExperiments, onCheckedChange = { on ->
                     if (EncoderExperiments.setRetainCandidatesEnabled(context, on)) retainCandidates = on
                 })
                 Spacer(Modifier.width(8.dp))
-                Text(if (retainCandidates) "Include encoded clips" else "Exclude encoded clips", style = MaterialTheme.typography.bodySmall)
+                Text(if (retainCandidates) "Clips will be kept for the next batch only" else "Clips are not kept", style = MaterialTheme.typography.bodySmall)
             }
             HorizontalDivider()
 
@@ -748,6 +1017,7 @@ private fun DiagnosticsExportCard(
                 modifier = Modifier.fillMaxWidth(),
                 enabled = !busy && !isCompressing
             ) { Text("Reset learned profiles") }
+            card.NoticeAt(DiagnosticsCardState.Place.LEARNED)
             Text(
                 "Do this before an A/B run. The adb broadcast cannot reach a Secure Folder install " +
                     "(it is a separate Android user), so in there this button is the only way.",
@@ -774,7 +1044,7 @@ private fun DiagnosticsExportCard(
             )
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedButton(
-                    onClick = { runExport { DiagnosticsExporter.startTermuxCapture(context) } },
+                    onClick = { runExport(DiagnosticsCardState.Place.TERMUX) { DiagnosticsExporter.startTermuxCapture(context) } },
                     modifier = Modifier.weight(1f),
                     enabled = !busy &&
                         termuxAvailability == DiagnosticsExportPlan.TermuxAvailability.CAN_RUN_COMMAND
@@ -782,8 +1052,7 @@ private fun DiagnosticsExportCard(
                 OutlinedButton(
                     onClick = {
                         clipboard.setText(AnnotatedString(DiagnosticsExporter.termuxScript(context)))
-                        isError = false
-                        message = "Command copied. Paste it into Termux before starting the batch."
+                        say(DiagnosticsCardState.Place.TERMUX, "Command copied. Paste it into Termux before starting the batch.")
                     },
                     modifier = Modifier.weight(1f),
                     enabled = !busy
@@ -797,19 +1066,9 @@ private fun DiagnosticsExportCard(
                     enabled = !busy
                 ) { Text("Open Termux") }
             }
-
-            if (busy) {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-            }
-            message?.let {
-                Text(
-                    it,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
-                )
-            }
+            card.NoticeAt(DiagnosticsCardState.Place.TERMUX)
         }
-    }
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -818,12 +1077,17 @@ private fun BatchSettingsCard(
     state: BatchCompressorUiState,
     viewModel: BatchCompressorViewModel,
     context: Context,
+    open: Boolean,
+    onToggle: () -> Unit,
     onRequestOriginalMediaAccess: () -> Unit
 ) {
-    OutlinedCard(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    FoldingCard(
+        "Batch settings", SettingsLine.of(state), open, onToggle,
+        content = {
             val remuxOnly = state.qualityPreset == "Remux Only"
-            Text("Batch settings", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            if (state.isCompressing) {
+                Text(SettingsLine.LOCKED, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+            }
 
             val deviceProfile = remember { DeviceCapabilityProfiles.current() }
             Text("${deviceProfile.presetFamily} presets", style = MaterialTheme.typography.labelLarge)
@@ -1060,7 +1324,7 @@ private fun BatchSettingsCard(
                     enabled = !state.isCompressing,
                     modifier = Modifier.heightIn(min = 48.dp)
                 ) {
-                    Text("Authorize", maxLines = 1)
+                    Text("Authorize Shizuku", maxLines = 1)
                 }
                 OutlinedButton(
                     onClick = onRequestOriginalMediaAccess,
@@ -1078,7 +1342,7 @@ private fun BatchSettingsCard(
                 }
             }
         }
-    }
+    )
 }
 
 @Composable
@@ -1103,95 +1367,18 @@ private fun SettingSwitchRow(
     }
 }
 
+/** The one place for the batch's totals. A card beside it used to count the same videos another way. */
 @Composable
 private fun BatchSummaryCard(state: BatchCompressorUiState) {
     OutlinedCard(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("Batch summary", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            Text("Videos: ${state.items.size} • Outputs ready: ${state.doneCount}")
-            Text("Real compressions: ${state.realCompressionCount} • Remuxed/kept/no size win: ${state.nonCompressionCount}")
-            Text("Failed: ${state.failedCount} • Skipped: ${state.skippedCount} • Cancelled: ${state.cancelledCount}")
-            Text("Original: ${state.formattedTotalOriginal}")
-            Text("Selected settings • ${state.qualityPreset} • ${state.codecOption} • ${state.frameRateOption}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text("Metadata: ${MetadataPrivacyMode.fromLabel(state.metadataPrivacyMode).summary}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text("Thermal: ${state.thermalMode} • Cooldown: ${state.cooldownSeconds}s", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (state.isCompressing) {
-                state.activeItem?.let { active ->
-                    Text(
-                        "Active: ${ItemProgressModel.describe(active)} • ${active.activeSizeLine()}",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-                Text(
-                    "Finished: ${state.items.count { ItemProgressModel.isTerminal(it) }} of ${state.items.size} items",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+            Text("${state.items.size} video${if (state.items.size == 1) "" else "s"}, ${state.formattedTotalOriginal}")
+            (state.batchMetrics?.summaryLines ?: BatchMetricsSummary.linesSoFar(state)).forEach { line ->
+                Text(line, style = MaterialTheme.typography.bodyMedium)
             }
-            if (state.totalOutputBytes > 0) {
-                Text("Outputs: ${state.formattedTotalOutput} • ${AcceptedReduction.LABEL}: ${state.formattedTotalSaved}")
-                AcceptedReduction.storageNote(state.realCompressionCount, state.originalsReplacedCount, state.backupBeforeReplace)?.let {
-                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun BatchMetricsCard(metrics: BatchMetricsSummary) {
-    OutlinedCard(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("Latest run metrics", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            metrics.summaryLines.forEach { line ->
+            MetadataLine.found(state.items)?.let { line ->
                 Text(line, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-    }
-}
-
-@Composable
-private fun PreservationReportCard(state: BatchCompressorUiState) {
-    val dateCount = state.items.count { it.metadataSnapshot.hasDate }
-    val mp4DateCount = state.items.count { !it.metadataSnapshot.rawDateTag.isNullOrBlank() }
-    val locationCount = state.items.count { it.metadataSnapshot.hasLocation }
-    val outputCount = state.items.count { it.outputSize > 0L }
-    val skippedCount = state.items.count { it.status == BatchItemStatus.Skipped || it.isAlreadyCompressed }
-
-    OutlinedCard(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Preservation report", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            Text(
-                "Source metadata found: date $dateCount/${state.items.size} • location $locationCount/${state.items.size}",
-                style = MaterialTheme.typography.bodyMedium
-            )
-            Text(
-                "Outputs ready: $outputCount/${state.items.size} • skipped: $skippedCount",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            if (mp4DateCount > 0) {
-                Text(
-                    "Date diagnostics: $mp4DateCount source date tag${if (mp4DateCount == 1) "" else "s"} found through MP4/retriever metadata.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary
-                )
-            }
-
-            if (state.hasOutputs) {
-                Text(
-                    "Saved outputs follow the selected metadata privacy mode when Android exposes those fields.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary
-                )
-            } else {
-                Text(
-                    "Compress a batch to see before/after savings and final metadata status here.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
             }
         }
     }
@@ -1213,7 +1400,8 @@ internal fun BatchItemCard(
     replaceOriginals: Boolean,
     settings: BatchSettingsView,
     queuedCount: Int,
-    onApplyRecommendation: () -> Unit
+    onApplyRecommendation: () -> Unit,
+    onCompressAgain: (Boolean) -> Unit = {}
 ) {
     val skipped = item.status == BatchItemStatus.Skipped || item.isAlreadyCompressed
     val cardColors = CardDefaults.outlinedCardColors(
@@ -1227,7 +1415,7 @@ internal fun BatchItemCard(
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             ItemHeader(index, item)
             Text(
-                "Original: ${item.originalWidth}x${item.originalHeight} • ${item.originalFps.toInt()}fps • ${item.displaySize}",
+                SizeText.original(item),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -1243,11 +1431,23 @@ internal fun BatchItemCard(
                 },
                 modifier = Modifier.testTag(ItemCardTags.ORIGINAL_STATUS)
             )
-            Text(
-                item.metadataSummary(),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            MetadataLine.of(item.metadataSnapshot)?.let { line ->
+                Text(line, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+
+            OwnOutputText.of(item)?.let { line ->
+                Text(
+                    line,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.testTag(ItemCardTags.OWN_OUTPUT)
+                )
+                if (!batchRunning && OwnOutputText.canChoose(item)) {
+                    TextButton(onClick = { onCompressAgain(item.isAlreadyCompressed) }, modifier = Modifier.testTag(ItemCardTags.COMPRESS_AGAIN)) {
+                        Text(OwnOutputText.choice(item))
+                    }
+                }
+            }
 
             if (item.status == BatchItemStatus.Compressing) {
                 ActiveItemBlock(item)
@@ -1271,7 +1471,10 @@ internal object ItemCardTags {
     const val SIZE = "item-size"
     const val DETAIL = "item-phase-detail"
     const val OUTCOME = "item-outcome"
+    const val MEASURED_QUALITY = "item-measured-quality"
     const val DETAILS_TOGGLE = "item-details-toggle"
+    const val OWN_OUTPUT = "item-own-output"
+    const val COMPRESS_AGAIN = "item-compress-again"
     const val SUGGESTION_TOGGLE = "item-suggestion-toggle"
     const val APPLY_TO_BATCH = "item-apply-to-batch"
 }
@@ -1358,7 +1561,7 @@ private fun ActiveItemBlock(item: BatchVideoItem) {
         )
     }
     Text(
-        item.activeSizeLine(),
+        SizeText.active(item),
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.testTag(ItemCardTags.SIZE)
@@ -1396,11 +1599,15 @@ private fun ResultBlock(item: BatchVideoItem) {
             modifier = Modifier.testTag(ItemCardTags.OUTCOME)
         )
     }
-    if (item.outputSize > 0L) {
+    SizeText.beforeAfter(item)?.let { line ->
+        Text(line, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+    }
+    item.measuredQuality?.let { line ->
         Text(
-            item.beforeAfterSummary(),
+            line,
             style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurface
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.testTag(ItemCardTags.MEASURED_QUALITY)
         )
     }
     item.attemptContext?.let { attempt ->
@@ -1527,64 +1734,6 @@ private fun RecommendationSection(
     }
 }
 
-/**
- * Sizes for an active row, each named for what it is: the live file while the muxer writes (a
- * temporary footprint that can shrink when the file is closed), the finalized candidate (not yet
- * accepted), and the estimate, marked provisional until the probes have chosen a ratio.
- */
-private fun BatchVideoItem.activeSizeLine(): String {
-    val estimate = if (targetOutputSize > 0L) {
-        "est ${formatCardBytes(targetOutputSize)}${if (estimateIsProvisional) " (provisional)" else ""}"
-    } else {
-        "no estimate"
-    }
-    return when {
-        candidateOutputSize > 0L -> "Candidate ${formatCardBytes(candidateOutputSize)} (not yet accepted) • $estimate"
-        currentOutputSize > 0L -> "Writing ${formatCardBytes(currentOutputSize)} (temporary) • $estimate"
-        else -> estimate
-    }
-}
-
-/** What the source carries; what happens to the original and the copy is OriginalStatus's line. */
-private fun BatchVideoItem.metadataSummary(): String {
-    val date = if (metadataSnapshot.hasDate) "${metadataSnapshot.dateDiagnosticLabel} ✓" else "date —"
-    val location = if (metadataSnapshot.hasLocation) "location ✓" else "location —"
-    return "Metadata: $date • $location"
-}
-
-private fun BatchVideoItem.beforeAfterSummary(): String {
-    if (outputSize <= 0L) return "Output pending"
-    val savedBytes = (originalSize - outputSize).coerceAtLeast(0L)
-    val savedPercent = if (originalSize > 0L) ((savedBytes * 100.0) / originalSize).toInt() else 0
-    val similarSize = originalSize > 0L && kotlin.math.abs(outputSize - originalSize).toDouble() / originalSize.toDouble() < 0.03
-    if (terminalResult?.countsAsRealCompression == true) {
-        // A size reduction, not freed space: the original may still sit beside this output.
-        return "Before/after: ${formatCardBytes(originalSize)} → ${formatCardBytes(outputSize)} • ${formatCardBytes(savedBytes)} smaller ($savedPercent%)"
-    }
-    val rawDelta = outputSize - originalSize
-    val deltaLabel = when {
-        similarSize -> "size similar"
-        rawDelta < 0L -> "container/file delta ${formatCardBytes(-rawDelta)} smaller (not compression savings)"
-        rawDelta > 0L -> "${formatCardBytes(rawDelta)} larger"
-        else -> "same size"
-    }
-    val outcome = terminalResult?.label ?: "not classified as a real compression"
-    return "Before/after: ${formatCardBytes(originalSize)} → ${formatCardBytes(outputSize)} • $deltaLabel • $outcome"
-}
-
-private fun formatCardBytes(bytes: Long): String {
-    val safe = bytes.coerceAtLeast(0L).toDouble()
-    val kb = 1024.0
-    val mb = kb * 1024.0
-    val gb = mb * 1024.0
-    return when {
-        safe >= gb -> String.format(java.util.Locale.US, "%.2f GiB", safe / gb)
-        safe >= mb -> String.format(java.util.Locale.US, "%.1f MiB", safe / mb)
-        safe >= kb -> String.format(java.util.Locale.US, "%.1f KiB", safe / kb)
-        else -> "${bytes.coerceAtLeast(0L)} B"
-    }
-}
-
 private fun persistVideoPermissions(context: Context, uris: List<Uri>) {
     val resolver = context.contentResolver
     val readWriteFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
@@ -1601,6 +1750,11 @@ private fun needsOriginalMediaLocationPermission(context: Context): Boolean {
             Manifest.permission.ACCESS_MEDIA_LOCATION
         ) != PackageManager.PERMISSION_GRANTED
 }
+
+/** Without it a batch still runs protected, but nothing shows it outside the app. Asked for since Android 13. */
+private fun needsNotificationPermission(context: Context): Boolean =
+    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
 
 private suspend fun shareCompressedOutputs(context: Context, viewModel: BatchCompressorViewModel) {
     val state = viewModel.uiState.value

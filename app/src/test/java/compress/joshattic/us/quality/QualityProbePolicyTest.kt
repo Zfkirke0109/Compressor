@@ -96,7 +96,7 @@ class QualityProbePolicyTest {
         // Sources above the ladder bar never had a pixel-justified target, so merely-unavailable
         // evidence leaves the structural verdict standing (the behavior they already get today).
         assertFalse(
-            QualityProbePolicy.certificationOutcomePassesWithoutProbeBasis(PairScoreOutcome.Unavailable)
+            QualityProbePolicy.certificationOutcomePassesWithoutProbeBasis(PairScoreOutcome.Unavailable())
         )
         // ...but measured evidence still rules in the negative direction, exactly as elsewhere.
         assertFalse(
@@ -119,10 +119,10 @@ class QualityProbePolicyTest {
         // The no-probe-basis fallback accepts, but acceptance is not proof: only measured windows
         // may set pixelCertified, so a 4K output whose scoring failed still reads structural-only.
         val acceptedWithoutEvidence =
-            QualityProbePolicy.certificationOutcomePassesWithoutProbeBasis(PairScoreOutcome.Unavailable)
+            QualityProbePolicy.certificationOutcomePassesWithoutProbeBasis(PairScoreOutcome.Unavailable())
         assertFalse(acceptedWithoutEvidence)
         assertFalse(
-            QualityProbePolicy.isPixelCertified(acceptedWithoutEvidence, PairScoreOutcome.Unavailable)
+            QualityProbePolicy.isPixelCertified(acceptedWithoutEvidence, PairScoreOutcome.Unavailable())
         )
         // A measured pass at 4K-class geometry is the case this whole change exists to unlock.
         val scored = PairScoreOutcome.Scored(listOf(good(), good(), good()))
@@ -209,8 +209,8 @@ class QualityProbePolicyTest {
         // the full perceptual label dishonestly.
         assertFalse(
             QualityProbePolicy.isPixelCertified(
-                certificationPassed = QualityProbePolicy.certificationOutcomePasses(0.90, 0.90, PairScoreOutcome.Unavailable),
-                outcome = PairScoreOutcome.Unavailable
+                certificationPassed = QualityProbePolicy.certificationOutcomePasses(0.90, 0.90, PairScoreOutcome.Unavailable()),
+                outcome = PairScoreOutcome.Unavailable()
             )
         )
 
@@ -231,8 +231,8 @@ class QualityProbePolicyTest {
         assertFalse(QualityProbePolicy.certificationOutcomePasses(0.90, 0.90, failing))
 
         // Unavailable evidence keeps the legacy structural fallback semantics.
-        assertFalse(QualityProbePolicy.certificationOutcomePasses(0.90, 0.90, PairScoreOutcome.Unavailable))
-        assertFalse(QualityProbePolicy.certificationOutcomePasses(0.70, 0.90, PairScoreOutcome.Unavailable))
+        assertFalse(QualityProbePolicy.certificationOutcomePasses(0.90, 0.90, PairScoreOutcome.Unavailable()))
+        assertFalse(QualityProbePolicy.certificationOutcomePasses(0.70, 0.90, PairScoreOutcome.Unavailable()))
 
         // Measured misalignment is evidence AGAINST the output (frame loss/retiming):
         // it must fail even at the default ratio, where mere unavailability would pass.

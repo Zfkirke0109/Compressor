@@ -1,5 +1,15 @@
 package compress.joshattic.us
 
+import compress.joshattic.us.Mp4BoxReader.Box
+import compress.joshattic.us.Mp4BoxReader.HDLR
+import compress.joshattic.us.Mp4BoxReader.MDIA
+import compress.joshattic.us.Mp4BoxReader.MINF
+import compress.joshattic.us.Mp4BoxReader.STBL
+import compress.joshattic.us.Mp4BoxReader.TRAK
+import compress.joshattic.us.Mp4BoxReader.VIDE
+import compress.joshattic.us.Mp4BoxReader.boxes
+import compress.joshattic.us.Mp4BoxReader.find
+import compress.joshattic.us.Mp4BoxReader.fourCc
 import java.nio.ByteBuffer
 import java.nio.channels.SeekableByteChannel
 
@@ -70,74 +80,13 @@ object Mp4EditTimeline {
     private const val MAX_REORDER = 16
 
     /**
-     * Reads the moov box through [channel] by walking top-level box headers (mdat is skipped, never
-     * read). Null when there is no moov, it is larger than [maxMoovBytes], or it does not hold
-     * exactly one video track with a sample table. Never throws for a malformed file.
+     * Reads the moov box through [channel] (mdat is skipped, never read). Null when there is no
+     * moov, it is larger than [maxMoovBytes], or it does not hold exactly one video track with a
+     * sample table. Never throws for a malformed file.
      */
     fun read(channel: SeekableByteChannel, maxMoovBytes: Long = 64L shl 20): Evidence? = runCatching {
-        var position = 0L
-        val header = ByteBuffer.allocate(16)
-        val total = channel.size()
-        while (position + 8 <= total) {
-            header.clear().limit(8)
-            channel.position(position)
-            if (!fill(channel, header)) return null
-            header.flip()
-            var size = header.int.toLong() and 0xFFFFFFFFL
-            val kind = header.int
-            var headerBytes = 8L
-            if (size == 1L) {
-                header.clear().limit(8)
-                if (!fill(channel, header)) return null
-                header.flip()
-                size = header.long
-                headerBytes = 16L
-            } else if (size == 0L) {
-                size = total - position
-            }
-            if (size < headerBytes) return null
-            if (kind == MOOV) {
-                val payload = size - headerBytes
-                if (payload <= 0 || payload > maxMoovBytes) return null
-                val moov = ByteBuffer.allocate(payload.toInt())
-                channel.position(position + headerBytes)
-                if (!fill(channel, moov)) return null
-                return fromMoov(moov.array())
-            }
-            position += size
-        }
-        null
+        Mp4BoxReader.moov(channel, maxMoovBytes)?.let { fromMoov(it.payload) }
     }.getOrNull()
-
-    private fun fill(channel: SeekableByteChannel, buffer: ByteBuffer): Boolean {
-        while (buffer.hasRemaining()) if (channel.read(buffer) < 0) return false
-        return true
-    }
-
-    private class Box(val kind: Int, val start: Int, val end: Int)
-
-    private fun boxes(data: ByteBuffer, start: Int, end: Int): List<Box> {
-        val found = ArrayList<Box>()
-        var p = start
-        while (p + 8 <= end) {
-            var size = data.getInt(p).toLong() and 0xFFFFFFFFL
-            val kind = data.getInt(p + 4)
-            var headerBytes = 8
-            if (size == 1L) {
-                if (p + 16 > end) break
-                size = data.getLong(p + 8)
-                headerBytes = 16
-            } else if (size == 0L) {
-                size = (end - p).toLong()
-            }
-            if (size < headerBytes || p + size > end) break
-            found += Box(kind, p + headerBytes, (p + size).toInt())
-            p += size.toInt()
-        }
-        return found
-    }
-
-    private fun ByteBuffer.find(kind: Int, start: Int, end: Int): Box? = boxes(this, start, end).firstOrNull { it.kind == kind }
 
     private class Track(
         val timescale: Long, val mediaDuration: Long, val timestamps: LongArray,
@@ -308,16 +257,8 @@ object Mp4EditTimeline {
     }
 
     private const val MAX_SAMPLES = 4_000_000L
-    private fun fourCc(text: String) = text.fold(0) { acc, c -> (acc shl 8) or c.code }
-    private val MOOV = fourCc("moov")
     private val MVHD = fourCc("mvhd")
-    private val TRAK = fourCc("trak")
-    private val MDIA = fourCc("mdia")
-    private val HDLR = fourCc("hdlr")
-    private val VIDE = fourCc("vide")
     private val MDHD = fourCc("mdhd")
-    private val MINF = fourCc("minf")
-    private val STBL = fourCc("stbl")
     private val STTS = fourCc("stts")
     private val CTTS = fourCc("ctts")
     private val STSS = fourCc("stss")

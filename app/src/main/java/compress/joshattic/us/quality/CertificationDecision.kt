@@ -42,7 +42,7 @@ enum class CertificationDecision(val wire: String) {
 
     companion object {
         fun of(outcome: PairScoreOutcome): CertificationDecision = when (outcome) {
-            PairScoreOutcome.Unavailable -> UNAVAILABLE
+            is PairScoreOutcome.Unavailable -> UNAVAILABLE
             is PairScoreOutcome.MisalignmentRejected -> MISALIGNED
             is PairScoreOutcome.Scored -> when (QualityProbePolicy.rungVerdict(outcome.windows)) {
                 QualityProbePolicy.RungVerdict.UNMEASURED -> UNAVAILABLE

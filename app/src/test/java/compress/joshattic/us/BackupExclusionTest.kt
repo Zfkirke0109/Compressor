@@ -9,7 +9,7 @@ import org.junit.Test
  *
  * `replace_recovery` holds rollback copies of a user's original video. `diagnostics` holds each
  * run's session records (full source SHA-256s and source fingerprints), its frame traces, and,
- * when the experiment that keeps them is on, encoded copies of the user's videos, up to 512 MiB a
+ * when a batch was armed to keep them, encoded copies of the user's videos (EvidenceBudget) for that
  * run. Both describe this device only; exporting diagnostics is the user's explicit act.
  *
  * The learned profiles (`smart_perceptual_profiles_v4`) and the learning journal (`learning/`)
@@ -33,6 +33,9 @@ class BackupExclusionTest {
     private val staysOnThisPhone = listOf(
         "file" to "replace_recovery", "file" to "diagnostics",
         "file" to "learning", "sharedpref" to "smart_perceptual_profiles_v4.xml",
+        // The run now in progress or stopped (BatchJournal): the names of the user's videos, and
+        // addresses that mean nothing on another phone.
+        "file" to BatchJournal.DIRECTORY,
         // A device-harness run's folder: rollback copies of a disposable copy of a user's video
         // while a replacement case runs, and the run's own learning journal.
         "file" to "pllab"
@@ -52,6 +55,16 @@ class BackupExclusionTest {
         val extraction = rules("data_extraction_rules.xml")
         assertExcludesAll("cloud-backup", section(extraction, "cloud-backup"))
         assertExcludesAll("device-transfer", section(extraction, "device-transfer"))
+    }
+
+    /** The files this app made move to a new phone with the user's videos, and so does the knowledge of them; no cloud needs it. */
+    @Test fun theLedgerOfOutputsGoesToANewPhoneAndToNoCloud() {
+        val ledger = exclusion("file", OutputLedger.DIRECTORY)
+        val extraction = rules("data_extraction_rules.xml")
+        assertTrue(ledger.containsMatchIn(section(extraction, "cloud-backup")))
+        assertFalse(ledger.containsMatchIn(section(extraction, "device-transfer")))
+        // Before Android 12 one set of rules serves both.
+        assertTrue(ledger.containsMatchIn(section(rules("backup_rules.xml"), "full-backup-content")))
     }
 
     @Test fun privateFilesAreKeptOutOfTheBackupOfOlderAndroidVersions() {

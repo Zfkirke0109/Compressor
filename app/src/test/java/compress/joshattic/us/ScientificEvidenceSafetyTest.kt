@@ -10,7 +10,7 @@ import org.junit.Test
 class ScientificEvidenceSafetyTest {
     @Test fun absentPixelsCannotAuthorizeAPlTranscodeAtAnyRatio() {
         for (basis in CertificationGate.Basis.values()) for (ratio in listOf(0.85, 0.90, 0.97)) {
-            assertFalse("$basis / $ratio", CertificationGate.evaluate(basis, ratio, 0.90, PairScoreOutcome.Unavailable).accepted)
+            assertFalse("$basis / $ratio", CertificationGate.evaluate(basis, ratio, 0.90, PairScoreOutcome.Unavailable()).accepted)
         }
     }
 
@@ -129,9 +129,8 @@ class ScientificEvidenceSafetyTest {
     @Test fun aCopyThatDiffersOnlyInItsEndPaddingIsNotIdenticalAudio() {
         // No tolerance. What the S26 read for Media3's copy of an AAC track: every packet the
         // source's, and the configuration the source's except 2 samples of end padding where the
-        // source has 0. The verifier refuses it and says in what it differs. The pipeline rewrites
-        // such a file once and judges the result by this same rule (CandidateContainerRepair,
-        // AudioEndPaddingTest).
+        // source has 0. The verifier refuses it and says in what it differs. The pipeline writes
+        // the source's value into such a file before this is asked (Mp4AudioEditTest).
         val asc = byteArrayOf(0x11, 0x90.toByte(), 0x56, 0xe5.toByte(), 0x00)
         fun config(padding: Int) = AudioTrackIdentity.Config("audio/mp4a-latm", 2, 48_000, 1024, padding, listOf(asc, null, null))
         fun packets() = (0 until 329).map { AudioPacketEvidence.Packet(byteArrayOf(it.toByte(), 7), it * 21_333L, 1) }.iterator()
@@ -141,7 +140,11 @@ class ScientificEvidenceSafetyTest {
         assertFalse(report.verified)
         assertFalse(report.replacementSafe)
         assertTrue("audioBitratePass" in report.failingChecks())
-        assertEquals("audio packet, decoder configuration or A/V timing identity was not proven", report.replacementBlockReason)
+        assertEquals(
+            "the audio was not proven to be the source's (end padding differs (source 0, output 2 samples); " +
+                "the packets and the rest of the configuration match)",
+            report.replacementBlockReason
+        )
         assertEquals(
             "audio preservation could not be verified (end padding differs (source 0, output 2 samples); " +
                 "the packets and the rest of the configuration match)",

@@ -305,7 +305,13 @@ internal class StreamOrigin(fixedUs: Long?) {
  */
 sealed interface PairScoreOutcome {
     data class Scored(val windows: List<WindowScore>) : PairScoreOutcome
-    object Unavailable : PairScoreOutcome
+
+    /**
+     * [reason] is for the record and changes no decision. All 16 rungs of the December 8 capture
+     * that could not be scored read "scorer produced no evidence"; that the encoder had returned
+     * those two videos in another size stood in the decision log alone.
+     */
+    data class Unavailable(val reason: String? = null) : PairScoreOutcome
 
     /**
      * At least one window scored and at least one produced no evidence (b177 F1). Before this the
@@ -318,7 +324,9 @@ sealed interface PairScoreOutcome {
     data class Incomplete(
         val scored: List<WindowScore>,
         val plannedWindows: Int,
-        val unavailableWindows: Int
+        val unavailableWindows: Int,
+        /** Why the missing windows produced nothing. For the record, as in [Unavailable]. */
+        val reason: String? = null
     ) : PairScoreOutcome
 
     /**
@@ -350,7 +358,16 @@ val PairScoreOutcome.scoredWindows: List<WindowScore>?
         is PairScoreOutcome.Scored -> windows
         is PairScoreOutcome.Incomplete -> scored
         is PairScoreOutcome.MisalignmentRejected -> scoredBefore.takeIf { it.isNotEmpty() }
-        PairScoreOutcome.Unavailable -> null
+        is PairScoreOutcome.Unavailable -> null
+    }
+
+/** Why some or all windows have no scores; null when every window was scored or no cause is known. */
+val PairScoreOutcome.missingBecause: String?
+    get() = when (this) {
+        is PairScoreOutcome.Unavailable -> reason
+        is PairScoreOutcome.Incomplete -> reason
+        is PairScoreOutcome.MisalignmentRejected -> reason
+        is PairScoreOutcome.Scored -> null
     }
 
 /**
@@ -470,19 +487,19 @@ object VmafPairScorer {
         countIdenticalFrames: Boolean = false,
         traceRequest: FrameTraceRequest? = null
     ): PairScoreOutcome {
-        if (!VmafNative.isAvailable) return PairScoreOutcome.Unavailable
-        val refGeom = YuvFrameReader.displayGeometry(context, ref) ?: return PairScoreOutcome.Unavailable
-        val distGeom = YuvFrameReader.displayGeometry(context, dist) ?: return PairScoreOutcome.Unavailable
+        fun unavailable(reason: String): PairScoreOutcome {
+            DiagLog.w(TAG, reason)
+            return PairScoreOutcome.Unavailable(reason)
+        }
+        if (!VmafNative.isAvailable) return unavailable("VMAF is not available on this device build")
+        val refGeom = YuvFrameReader.displayGeometry(context, ref) ?: return unavailable("the source's picture size could not be read")
+        val distGeom = YuvFrameReader.displayGeometry(context, dist) ?: return unavailable("the encode's picture size could not be read")
         if (refGeom.first != distGeom.first || refGeom.second != distGeom.second) {
-            DiagLog.w(TAG, "display geometry mismatch ${refGeom.first}x${refGeom.second} vs ${distGeom.first}x${distGeom.second}")
-            return PairScoreOutcome.Unavailable
+            return unavailable("display geometry mismatch ${refGeom.first}x${refGeom.second} vs ${distGeom.first}x${distGeom.second}")
         }
         val width = refGeom.first
         val height = refGeom.second
-        if (width * height > MAX_COMPARE_PIXELS) {
-            DiagLog.i(TAG, "geometry ${width}x$height above pixel-scoring cap; skipping")
-            return PairScoreOutcome.Unavailable
-        }
+        if (width * height > MAX_COMPARE_PIXELS) return unavailable("geometry ${width}x$height above pixel-scoring cap")
 
         return collectWindows(windows, onWindowScored) { window ->
             scoreWindow(context, ref, dist, window, width, height, collectBanding, shadowV1, cancelled, countIdenticalFrames, traceRequest)
@@ -502,28 +519,29 @@ object VmafPairScorer {
         scoreOne: (W) -> WindowOutcome
     ): PairScoreOutcome {
         val results = mutableListOf<WindowScore>()
-        var unavailable = 0
+        val missing = mutableListOf<String>()
         for (window in windows) {
             when (val outcome = scoreOne(window)) {
                 is WindowOutcome.Scored -> {
                     results += outcome.score
                     runCatching { onWindowScored?.invoke(results.size, windows.size) }
                 }
-                WindowOutcome.Unavailable -> unavailable++
+                is WindowOutcome.Unavailable -> missing += outcome.reason
                 is WindowOutcome.Misaligned -> return PairScoreOutcome.MisalignmentRejected(outcome.reason, results.toList())
                 WindowOutcome.Cancelled -> throw java.util.concurrent.CancellationException("pixel scoring cancelled")
             }
         }
+        val why = missing.distinct().joinToString("; ")
         return when {
-            unavailable == 0 -> PairScoreOutcome.Scored(results)
-            results.isEmpty() -> PairScoreOutcome.Unavailable
-            else -> PairScoreOutcome.Incomplete(results.toList(), windows.size, unavailable)
+            missing.isEmpty() -> PairScoreOutcome.Scored(results)
+            results.isEmpty() -> PairScoreOutcome.Unavailable(why)
+            else -> PairScoreOutcome.Incomplete(results.toList(), windows.size, missing.size, why)
         }
     }
 
     internal sealed interface WindowOutcome {
         data class Scored(val score: WindowScore) : WindowOutcome
-        object Unavailable : WindowOutcome
+        data class Unavailable(val reason: String) : WindowOutcome
         data class Misaligned(val reason: String?) : WindowOutcome
         /** The caller cancelled; nothing about the output was learned. */
         object Cancelled : WindowOutcome
@@ -567,7 +585,7 @@ object VmafPairScorer {
         val handle = runCatching { VmafNative.open(
             width, height, phoneModel = PRODUCTION_PHONE_MODEL, threads = SCORER_THREADS, collectBanding = collectBanding
         ) }.getOrDefault(0L)
-        if (handle == 0L) return WindowOutcome.Unavailable
+        if (handle == 0L) return WindowOutcome.Unavailable("the VMAF model could not be opened")
         // Shadow v1 session over the SAME frame pairs. Zero when unavailable; every failure on
         // this path just drops the v1 diagnostic and never touches the verdict session.
         var v1Handle = if (shadowV1) VmafNativeV1.open(width, height, threads = SHADOW_THREADS) else 0L
@@ -806,7 +824,7 @@ object VmafPairScorer {
                     "formats" to decodeFormats.toMap(), "memoryAfter" to ScorerMemory.snapshot())) }
             if (err == CANCELLED_REASON) return WindowOutcome.Cancelled
             // Measured misalignment is positive evidence, not mere absence of evidence.
-            return if (misaligned) WindowOutcome.Misaligned(aligner.failureReason) else WindowOutcome.Unavailable
+            return if (misaligned) WindowOutcome.Misaligned(aligner.failureReason) else WindowOutcome.Unavailable(err ?: "no frames")
         }
         // The context frame (if any) is scored by libvmaf like any other; its score is dropped here.
         val flushStart = System.nanoTime()
@@ -834,7 +852,7 @@ object VmafPairScorer {
         closeV1()
         if (perFrame == null || perFrame.size != fed || perFrame.any { it < 0 || !it.isFinite() }) {
             DiagLog.w(TAG, "vmaf flush failed for window")
-            return WindowOutcome.Unavailable
+            return WindowOutcome.Unavailable("VMAF returned no usable scores for the window")
         }
         val traceFile = runCatching { trace?.finish(allV0, allV1, allCambi, "SCORED", mapOf(
             "refDecoded" to refSeen, "distDecoded" to distSeen, "refExtra" to refExtra, "distExtra" to distExtra,
@@ -911,7 +929,7 @@ object VmafPairScorer {
         return WindowOutcome.Scored(result)
         } catch (t: Throwable) {
             DiagLog.w(TAG, "window scorer failed", t)
-            return WindowOutcome.Unavailable
+            return WindowOutcome.Unavailable("scorer failed: ${t.message ?: t.javaClass.simpleName}")
         } finally {
             runCatching { VmafNative.close(handle) }
             closeV1()

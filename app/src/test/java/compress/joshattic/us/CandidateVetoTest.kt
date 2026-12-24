@@ -42,7 +42,7 @@ class CandidateVetoTest {
     fun theOutcomeARefusedCandidateIsGivenIsAcceptedOnNoBasis() {
         // A refused candidate is not scored: certification is handed "unavailable" in its place.
         for (basis in CertificationGate.Basis.entries) for (used in listOf(0.70, 0.75, 0.90, 0.97)) {
-            val verdict = CertificationGate.evaluate(basis, usedRatio = used, defaultRatio = 0.90, outcome = PairScoreOutcome.Unavailable)
+            val verdict = CertificationGate.evaluate(basis, usedRatio = used, defaultRatio = 0.90, outcome = PairScoreOutcome.Unavailable())
             assertFalse("$basis at $used accepted an unscored candidate", verdict.accepted)
             assertFalse("$basis at $used called an unscored candidate pixel-certified", verdict.pixelCertified)
             assertEquals(CertificationDecision.UNAVAILABLE, verdict.decision)
@@ -164,6 +164,13 @@ class CandidateVetoTest {
         assertEquals(emptyList<String>(), occurrences(Regex("""(?<!class )\bOverlayProfileStore\s*\(""")))
         val viewModel = mainSources().single { it.name == "BatchCompressorViewModel.kt" }.readText()
         assertEquals(1, Regex("""private val harness: HarnessScope\? = null""").findAll(viewModel).count())
-        assertEquals(1, Regex("""if \(harness == null\) recoverInterruptedReplacements\(\)""").findAll(viewModel).count())
+        fun count(pattern: String) = Regex(pattern).findAll(viewModel).count()
+        // What the user's last process left behind is settled by the app alone: the one call to it is
+        // guarded, and nothing else reaches the rollback copies (each name: its declaration and one call).
+        assertEquals(1, count("""if \(harness == null\) recoverFromLastProcess\(\)"""))
+        assertEquals(2, count("""\brecoverFromLastProcess\(\)"""))
+        assertEquals(2, count("""\brecoverInterruptedReplacements\("""))
+        assertEquals(1, count("""if \(harness == null\) BatchJournal\.inFilesDir\("""))
+        assertEquals(1, count("""\bBatchJournal\.inFilesDir\("""))
     }
 }

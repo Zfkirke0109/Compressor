@@ -26,7 +26,7 @@ class PartialScoringTest {
     private fun w(frames: Int = 36, mean: Double = 99.0, p5: Double = 98.0, min: Double = 97.0) =
         WindowScore(comparedFrames = frames, mean = mean, p5 = p5, min = min)
 
-    private val unavailable = VmafPairScorer.WindowOutcome.Unavailable
+    private val unavailable = VmafPairScorer.WindowOutcome.Unavailable("decoder stalled")
     private fun scored(score: WindowScore) = VmafPairScorer.WindowOutcome.Scored(score)
 
     /** The scorer's loop over three planned windows, each answering with the scripted outcome. */
@@ -85,9 +85,9 @@ class PartialScoringTest {
     @Test
     fun unavailableCertificationIsRejectedOnEveryBasis() {
         // The earlier scorer erased the failing prefix. Every basis now requires complete evidence.
-        assertFalse(gate(CertificationGate.Basis.PROBE_BASIS, PairScoreOutcome.Unavailable).accepted)
-        assertFalse(gate(CertificationGate.Basis.NO_PROBE_BASIS, PairScoreOutcome.Unavailable).accepted)
-        assertFalse(gate(CertificationGate.Basis.MEASURED_REQUIRED, PairScoreOutcome.Unavailable).accepted)
+        assertFalse(gate(CertificationGate.Basis.PROBE_BASIS, PairScoreOutcome.Unavailable()).accepted)
+        assertFalse(gate(CertificationGate.Basis.NO_PROBE_BASIS, PairScoreOutcome.Unavailable()).accepted)
+        assertFalse(gate(CertificationGate.Basis.MEASURED_REQUIRED, PairScoreOutcome.Unavailable()).accepted)
     }
 
     @Test
@@ -144,9 +144,20 @@ class PartialScoringTest {
     @Test
     fun nothingScoredIsStillPlainUnavailable() {
         val (outcome, progress) = loop(unavailable, unavailable, unavailable)
-        assertEquals(PairScoreOutcome.Unavailable, outcome)
+        assertEquals(PairScoreOutcome.Unavailable("decoder stalled"), outcome)
         assertNull(outcome.scoredWindows)
         assertTrue(progress.isEmpty())
+    }
+
+    @Test
+    fun whatStoodInTheWayIsKeptForTheRecord() {
+        val other = VmafPairScorer.WindowOutcome.Unavailable("frame queue timeout")
+        // Each cause once, in the order met; it changes no decision.
+        assertEquals("decoder stalled; frame queue timeout", loop(unavailable, other, unavailable).first.missingBecause)
+        val (partial, _) = loop(scored(w()), other, scored(w()))
+        assertEquals("frame queue timeout", partial.missingBecause)
+        assertEquals(CertificationDecision.PARTIAL, CertificationDecision.of(partial))
+        assertNull(loop(scored(w())).first.missingBecause)
     }
 
     @Test

@@ -27,6 +27,17 @@ package compress.joshattic.us.quality
  *     the requested content. A window that cannot measure the content it was planned for is
  *     absent evidence, not a substitute.
  *
+ * Two things the December 8 capture added, both only for windows that would otherwise be given up.
+ * A 23-minute 1080p30 file with a keyframe every 3 s had none within 12 s of its second and third
+ * window, in three batches, so nothing of it was measured:
+ *
+ *  - The picture can end before the file does, when the sound runs on. The windows are then spread
+ *    over the picture (see [SyncSampleIndex.pictureEndUs]), all of it, not over a stretch in which
+ *    there is nothing to see.
+ *  - What a lead-in costs is its frames times their size, and 12 s was set for 4K60. A smaller or
+ *    slower picture may start further back for the same work (see [farthestLeadInUs]). The window
+ *    stays on the content it was planned for.
+ *
  * Certification uses the same windows (without a clip, so without a lead-in). That keeps the
  * probe and certification scores of one file directly comparable, frame for frame, and it means
  * the reference decode for certification also starts at a keyframe.
@@ -35,10 +46,19 @@ package compress.joshattic.us.quality
  */
 object ProbeWindowPlanner {
 
-    /** Keyframe lookup on the source. Both return a sample presentation time, or null when none. */
+    /** Keyframe lookup on the source. Both lookups return a sample presentation time, or null when none. */
     interface SyncSampleIndex {
         fun previousSyncUs(targetUs: Long): Long?
         fun nextSyncUs(targetUs: Long): Long?
+
+        /** How long the video track says it is. Free to ask, and not to be relied on by itself. */
+        val declaredDurationUs: Long? get() = null
+
+        /**
+         * When the last frame is shown, found in the frames themselves; null when it was not
+         * established. Costs a seek and a read of the last group of pictures.
+         */
+        fun pictureEndUs(): Long? = null
     }
 
     /**
@@ -72,7 +92,19 @@ object ProbeWindowPlanner {
     /** A window that could not be placed, and why. */
     data class Unplaceable(val wantedStartUs: Long, val reason: String)
 
-    data class Plan(val windows: List<PlannedWindow>, val unplaceable: List<Unplaceable>)
+    /** [pictureEndUs] is set when the windows are spread over a picture that ends before the file does. */
+    data class Plan(
+        val windows: List<PlannedWindow>,
+        val unplaceable: List<Unplaceable>,
+        val pictureEndUs: Long? = null
+    ) {
+        /** Why this plan may not be measured, or null when every wanted window has its place. */
+        fun incomplete(): String? = when {
+            unplaceable.isNotEmpty() -> "the video could not be sampled everywhere it has to be: " + unplaceable.joinToString("; ") { it.reason }
+            windows.isEmpty() -> "its picture is too short to sample"
+            else -> null
+        }
+    }
 
     /**
      * Encoded and decoded but not scored: long enough for the encoder's rate control to leave its
@@ -88,29 +120,83 @@ object ProbeWindowPlanner {
      */
     const val MAX_LEAD_IN_US = 12_000_000L
 
+    /** No picture is small enough to start further back than this. */
+    const val FARTHEST_LEAD_IN_US = 60_000_000L
+
+    private const val PIXELS_PER_SECOND_4K60 = 3840.0 * 2160.0 * 60.0
+
+    /**
+     * How far before its window a clip of this picture may start when no keyframe is nearer: as many
+     * pixels as [MAX_LEAD_IN_US] of 4K60 holds. Never less than [MAX_LEAD_IN_US], which is also the
+     * answer when the size or the frame rate is not known.
+     */
+    fun farthestLeadInUs(width: Int, height: Int, fps: Double): Long {
+        val pixelsPerSecond = width.toDouble() * height * fps
+        if (!(pixelsPerSecond > 0.0)) return MAX_LEAD_IN_US
+        return (MAX_LEAD_IN_US * (PIXELS_PER_SECOND_4K60 / pixelsPerSecond))
+            .coerceIn(MAX_LEAD_IN_US.toDouble(), FARTHEST_LEAD_IN_US.toDouble()).toLong()
+    }
+
+    /** [farthestLeadInUs] is this picture's own, or [MAX_LEAD_IN_US] when it is not known. */
     fun plan(
         durationUs: Long,
         index: SyncSampleIndex?,
-        windowUs: Long = QualityProbePolicy.BASE_WINDOW_US
+        windowUs: Long = QualityProbePolicy.BASE_WINDOW_US,
+        farthestLeadInUs: Long = MAX_LEAD_IN_US
+    ): Plan {
+        val overFile = planOver(durationUs, index, windowUs, farthestLeadInUs, pictureEndUs = null)
+        val lastWindowEndUs = QualityProbePolicy.probeWindows(durationUs, windowUs).lastOrNull()?.endUs ?: return overFile
+        // Asked only where there may be no picture: a window without a place or with a keyframe far
+        // behind it, or a track that itself claims to end before the last window does.
+        val inDoubt = overFile.unplaceable.isNotEmpty() || overFile.windows.any { it.leadInUs > MAX_LEAD_IN_US } ||
+            (index?.declaredDurationUs ?: Long.MAX_VALUE) < lastWindowEndUs
+        val pictureEndUs = if (inDoubt) index?.pictureEndUs() else null
+        if (pictureEndUs == null || pictureEndUs >= lastWindowEndUs) return overFile
+        return planOver(pictureEndUs, index, windowUs, farthestLeadInUs, pictureEndUs)
+    }
+
+    private fun planOver(
+        durationUs: Long, index: SyncSampleIndex?, windowUs: Long, farthestLeadInUs: Long, pictureEndUs: Long?
     ): Plan {
         val wanted = QualityProbePolicy.probeWindows(durationUs, windowUs)
-        if (wanted.isEmpty()) return Plan(emptyList(), emptyList())
+        if (wanted.isEmpty()) return Plan(emptyList(), emptyList(), pictureEndUs)
         val windows = mutableListOf<PlannedWindow>()
         val unplaceable = mutableListOf<Unplaceable>()
         for (w in wanted) {
-            val placed = place(w.startUs, durationUs, windowUs, index)
+            val placed = place(w.startUs, durationUs, windowUs, index, farthestLeadInUs)
             if (placed != null) windows += placed
-            else unplaceable += Unplaceable(w.startUs, "no keyframe within ${MAX_LEAD_IN_US / 1_000_000} s before or after the window")
+            else unplaceable += Unplaceable(w.startUs, outOfReach(w.startUs, index))
         }
         // Two wanted positions can collapse onto one keyframe (a long-GOP source); score it once.
         val distinct = windows.distinctBy { it.startUs }
         if (distinct.size != windows.size) {
             unplaceable += Unplaceable(-1, "requested windows collapsed onto the same content")
         }
-        return Plan(distinct, unplaceable)
+        return Plan(distinct, unplaceable, pictureEndUs)
     }
 
-    internal fun place(wantedStartUs: Long, durationUs: Long, windowUs: Long, index: SyncSampleIndex?): PlannedWindow? {
+    /** Names the nearest keyframes, so that a record says how far out of reach the window was. */
+    private fun outOfReach(wantedStartUs: Long, index: SyncSampleIndex?): String {
+        val target = (wantedStartUs - MIN_LEAD_IN_US).coerceAtLeast(0L)
+        val before = index?.previousSyncUs(target)?.let { "the last one before it is at ${clock(it)}" } ?: "there is none before it"
+        val after = index?.nextSyncUs(target)?.let { "the next one is at ${clock(it)}" } ?: "there is none after it"
+        return "no keyframe close enough to ${clock(wantedStartUs)}: $before and $after"
+    }
+
+    /** 1:02:03, or 4:33 under an hour. */
+    internal fun clock(us: Long): String {
+        val s = us / 1_000_000
+        val minutes = String.format(java.util.Locale.US, if (s >= 3_600) "%02d" else "%d", s / 60 % 60)
+        return (if (s >= 3_600) "${s / 3_600}:" else "") + minutes + String.format(java.util.Locale.US, ":%02d", s % 60)
+    }
+
+    internal fun place(
+        wantedStartUs: Long,
+        durationUs: Long,
+        windowUs: Long,
+        index: SyncSampleIndex?,
+        farthestLeadInUs: Long = MAX_LEAD_IN_US
+    ): PlannedWindow? {
         val latestStart = (durationUs - windowUs).coerceAtLeast(0L)
         if (index == null) {
             val clipStart = (wantedStartUs - MIN_LEAD_IN_US).coerceAtLeast(0L)
@@ -130,6 +216,11 @@ object ProbeWindowPlanner {
             next + MIN_LEAD_IN_US <= latestStart) {
             val start = next + MIN_LEAD_IN_US
             return PlannedWindow(next, start, start + windowUs, Anchor.NEXT_KEYFRAME)
+        }
+        // Nothing near on either side. The wanted content itself is still better than none, when the
+        // picture is small enough to decode up to it for what twelve seconds of 4K60 take.
+        if (previous != null && previous >= 0L && wantedStartUs <= latestStart && wantedStartUs - previous <= farthestLeadInUs) {
+            return PlannedWindow(previous, wantedStartUs, wantedStartUs + windowUs, Anchor.PREVIOUS_KEYFRAME)
         }
         // Substituting the opening scene for every inaccessible window measures different
         // content. Keep the coverage failure explicit; callers must not certify a reduced plan.

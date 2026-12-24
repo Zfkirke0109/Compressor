@@ -1,6 +1,6 @@
 # Running Media3's MP4 parser and muxer on the build machine
 
-Two unit tests run the Media3 classes the app ships, from the build's own `media3-extractor`,
+Four unit tests run the Media3 classes the app ships, from the build's own `media3-extractor`,
 `media3-muxer` and `media3-transformer` artifacts, on the JVM:
 
 - `Media3ParserParityTest` holds `Mp4EditTimeline`, the app's reading of which samples Media3
@@ -8,6 +8,11 @@ Two unit tests run the Media3 classes the app ships, from the build's own `media
 - `Media3MuxerObservationTest` feeds the samples that extractor emits into Media3's
   `MuxerWrapper` and default muxer, the end of every Transformer export, and reads the file back:
   what happens to the first video timestamp, and what a copied AAC track keeps.
+- `PixelShapeTest` writes a source's pixel shape into a file made by that muxer, which calls every
+  pixel square, and lets Media3's extractor read it back.
+- `Mp4AudioEditTest` shows which lengths of a sound edit cost Media3 the first packets, holds the
+  app's rule for them against the extractor over random edits, and follows such a track through the
+  muxer into a finished file that ends where its source does.
 
 Those classes link against a handful of Android framework classes whose SDK stub versions throw
 when called. The files here are the smallest replacements that let them run, and the probes that

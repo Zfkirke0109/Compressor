@@ -276,6 +276,31 @@ class ReplacementJournalTest {
         assertEquals(1, gallery.published.size)
     }
 
+    /** The run the process died in is brought back with what became of the file it was replacing. */
+    @Test
+    fun eachSettledReplacementIsReportedByTheFileItBelongsTo() = inTempDir { dir ->
+        val original = ByteArray(1000) { it.toByte() }
+        fun settle(target: String?, rows: Int = 1, state: String = ReplacementJournalEntry.STAGED): List<Pair<String, InterruptedReplacement>> {
+            val copy = ReplacementContentProof.newRecoveryFile(dir, "job_0123456789ab").apply { writeBytes(original) }
+            val written = entry().copy(state = state, stagedSha256 = sha(original), outputSha256 = "e".repeat(64))
+            ReplacementJournal.write(copy, written)
+            val reported = mutableListOf<Pair<String, InterruptedReplacement>>()
+            ReplacementRecovery.recoverLeftovers(
+                dir, targetSha256 = { target },
+                preserve = { leftover, expected -> GalleryPublication.save({ leftover.recoveryCopy.inputStream() }, Gallery(rows), expected) },
+                settled = { which, how -> reported += which.targetUri to how }
+            )
+            ReplacementJournal.discard(copy)
+            return reported
+        }
+        val file = entry().targetUri
+        assertEquals(listOf(file to InterruptedReplacement.NOT_MADE), settle(target = sha(original)))
+        assertEquals(listOf(file to InterruptedReplacement.NOT_MADE), settle(target = null, state = ReplacementJournalEntry.STAGING))
+        assertEquals(listOf(file to InterruptedReplacement.COMPLETED), settle(target = "e".repeat(64)))
+        assertEquals(listOf(file to InterruptedReplacement.ORIGINAL_PRESERVED), settle(target = "c".repeat(64)))
+        assertEquals(listOf(file to InterruptedReplacement.ORIGINAL_HELD), settle(target = "c".repeat(64), rows = 0))
+    }
+
     @Test
     fun aCopyThatNoLongerReadsAsTheStagedOriginalIsKept() = inTempDir { dir ->
         // Same length, one byte changed since it was staged: a gallery copy of it would not be the

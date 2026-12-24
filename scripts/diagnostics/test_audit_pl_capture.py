@@ -96,6 +96,12 @@ class AuditTest(unittest.TestCase):
         self.assertEqual(window_rows(stage), [])
         self.assertEqual(classify({'terminal': 'SKIPPED_WOULD_DEGRADE'}, [], []), 'unexplained')
 
+    def test_a_file_kept_without_measuring_it_reads_the_same_before_and_after_it_had_its_own_terminal(self):
+        for terminal in ('ALREADY_HIGHLY_OPTIMIZED', 'KEPT_NOT_MEASURED'):
+            self.assertEqual(classify({'terminal': terminal}, [], []), 'heuristic_keep_original')
+            # A reason that says more still comes first.
+            self.assertEqual(classify({'terminal': terminal, 'hdr': True}, [], []), 'hdr_unsupported')
+
     def test_window_series_length_mismatch_fails(self):
         with self.assertRaises(ValueError):
             window_rows(dict(stage='probe_rung', probeMean='94;95', probeP5='93', probeMin='90', probeFrames='36'))

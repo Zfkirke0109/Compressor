@@ -624,6 +624,8 @@ class DiagnosticsRecorder private constructor(
                 DiagnosticsRetention.runsToPruneBeforeStart(runDirectories(root).map { it.name }, runId) { RunSequence.of(File(root, it)) }
                     .forEach { name -> File(root, name).deleteRecursively() }
             }
+            // The run count says nothing about size: see EvidenceBudget.
+            runCatching { EvidenceStorage.sweep(root, System.currentTimeMillis(), protect = setOf(runId)) }
             return runCatching { File(root, runId).apply { mkdirs() }.also { RunSequence.stamp(root, it) } }.getOrNull()
         }
 

@@ -22,7 +22,8 @@ class BatchTerminalClassifierTest {
         unsupported: Boolean = false,
         encoderFailed: Boolean = false,
         evidencePreferred: Boolean = false,
-        retainedOriginal: Boolean = false
+        retainedOriginal: Boolean = false,
+        notMeasured: Boolean = false
     ) = BatchTerminalInput(
         requestedMode = requested,
         effectiveMode = effective,
@@ -38,8 +39,39 @@ class BatchTerminalClassifierTest {
         unsupportedContainer = unsupported,
         encoderFailed = encoderFailed,
         preEncodeEvidencePreferredRemux = evidencePreferred,
-        retainedOriginalNoOutput = retainedOriginal
+        retainedOriginalNoOutput = retainedOriginal,
+        keptWithoutMeasurement = notMeasured
     )
+
+    /**
+     * Two files of the Dec 8 2026 batch that no probe had decided read "Already efficient", a claim
+     * about the file. Whatever proposed keeping it, an unmeasured file is called unmeasured.
+     */
+    @Test
+    fun aFileNothingWasMeasuredOnIsNeverCalledEfficient() {
+        for (nearOptimal in listOf(true, false)) for (streamCopy in listOf(true, false)) {
+            val r = BatchTerminalClassifier.classify(
+                input(effective = BatchQualityMode.REMUX_ONLY, streamCopy = streamCopy, nearOptimal = nearOptimal, retainedOriginal = !streamCopy, notMeasured = true)
+            )
+            assertEquals("nearOptimal=$nearOptimal streamCopy=$streamCopy", BatchTerminalResult.KEPT_NOT_MEASURED, r)
+            assertFalse(r.countsAsRealCompression || r.isFailure || r.allowsOriginalReplacement)
+        }
+    }
+
+    @Test
+    fun whatIsKnownAboutAKeptFileOutranksThatItWasNotMeasured() {
+        fun kept(encoderFailed: Boolean = false, evidence: Boolean = false, readable: Boolean = true) = BatchTerminalClassifier.classify(
+            input(effective = BatchQualityMode.REMUX_ONLY, encoderFailed = encoderFailed, evidencePreferred = evidence, verified = readable, retainedOriginal = true, notMeasured = true)
+        )
+        assertEquals(BatchTerminalResult.UNEXPECTED_REMUX, kept(encoderFailed = true))
+        assertEquals(BatchTerminalResult.REMUX_PREFERRED_BY_EVIDENCE, kept(evidence = true))
+        assertEquals(BatchTerminalResult.OUTPUT_VALIDATION_FAILED, kept(readable = false))
+        // Remux Only never promised to measure anything.
+        assertEquals(
+            BatchTerminalResult.EXPLICIT_REMUX,
+            BatchTerminalClassifier.classify(input(requested = BatchQualityMode.REMUX_ONLY, streamCopy = true, notMeasured = true))
+        )
+    }
 
     @Test
     fun realVerifiedShrinkIsTheOnlyRealCompression() {
