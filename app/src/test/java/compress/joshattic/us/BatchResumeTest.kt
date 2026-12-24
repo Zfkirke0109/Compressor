@@ -52,18 +52,42 @@ class BatchResumeTest {
             done(BatchTerminalResult.SKIPPED_WOULD_DEGRADE, BatchItemStatus.Skipped).copy(message = "Kept", measuredQuality = "Closest try: 94.1"),
             done(BatchTerminalResult.KEPT_NOT_MEASURED),
             done(BatchTerminalResult.FAILED, BatchItemStatus.Failed),
-            BatchResume.alreadyCompressed(item())
+            BatchResume.alreadyCompressed(item().copy(ownOutput = OwnOutput.NAMED))
         )
         for (before in rows) {
             val after = row(journaled(before))
             fun facts(r: BatchVideoItem) = listOf(
                 r.status, r.terminalResult, r.outputPath, r.outputSize, r.outputMode, r.message, r.replacementOutcome,
-                r.copySaved, r.galleryCopySaved, r.originalSize, r.isAlreadyCompressed, r.measuredQuality
+                r.copySaved, r.galleryCopySaved, r.originalSize, r.isAlreadyCompressed, r.ownOutput, r.measuredQuality
             )
             assertEquals(facts(before), facts(after))
             assertEquals(StatusLabel.of(before), StatusLabel.of(after))
             assertFalse(BatchResume.isRemaining(after))
         }
+    }
+
+    @Test
+    fun askingForAnOwnOutputToBeCompressedAgainOutlivesTheProcess() {
+        val asked = BatchResume.takenIn(BatchResume.alreadyCompressed(item().copy(ownOutput = OwnOutput.NAMED)))
+        // Not looked up again on the way back, which would leave it out a second time.
+        val after = row(journaled(asked))
+        assertTrue(BatchResume.isRemaining(after))
+        assertEquals(OwnOutput.NAMED, after.ownOutput)
+    }
+
+    @Test
+    fun aRowWhoseFileIsNoLongerItsOriginalIsNotStartedOver() {
+        assertTrue(BatchResume.isSettled(done(BatchTerminalResult.TRANSCODED_SMALLER, BatchItemStatus.Replaced)))
+        for (outcome in listOf(ReplacementOutcome.AT_RISK_ORIGINAL_PRESERVED, ReplacementOutcome.AT_RISK_RECOVERY_RETAINED)) {
+            assertTrue(outcome, BatchResume.isSettled(done(BatchTerminalResult.TRANSCODED_SMALLER, BatchItemStatus.SavedCopy).copy(replacementOutcome = outcome)))
+        }
+        // Everything else still has its original, a refused replacement included.
+        assertFalse(BatchResume.isSettled(item()))
+        assertFalse(BatchResume.isSettled(done(BatchTerminalResult.TRANSCODED_SMALLER, path = out)))
+        assertFalse(BatchResume.isSettled(done(BatchTerminalResult.TRANSCODED_SMALLER, BatchItemStatus.SavedCopy, out).copy(copySaved = true)))
+        // The run that starts over goes by this, and never touches such a row.
+        val model = Media3Host.inModule("src/main/java/compress/joshattic/us/BatchCompressorViewModel.kt").readText()
+        assertTrue(model.contains("if (item.isAlreadyCompressed || BatchResume.isSettled(item) || (onlyRemaining && !BatchResume.isRemaining(item))) {"))
     }
 
     @Test

@@ -2,6 +2,7 @@ package compress.joshattic.us
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -417,9 +418,67 @@ class ItemPresentationTest {
         val done = item(BatchItemStatus.Done, terminal = BatchTerminalResult.TRANSCODED_SMALLER)
         assertEquals("Compress 1 video", text(item(), known))
         assertEquals("Compress 2 videos", text(item(), item(), known))
-        assertEquals("Compress all 2 again", text(done, item()))
+        assertEquals("Compress all 2 again", text(done, done))
         assertEquals("Start over with all 2", text(done, item(), stopped = true))
         assertEquals("Nothing to compress", text(known))
+        // What is done stays done when something is added to it, such as a video taken in after all.
+        assertEquals("Compress the 1 not done yet", text(done, done, item(), known))
+        // A replaced original is not the video its row describes any more: no run starts it over.
+        val replaced = item(BatchItemStatus.Replaced, terminal = BatchTerminalResult.TRANSCODED_SMALLER)
+        assertEquals("Compress all 1 again", text(done, replaced))
+        assertEquals("Compress 1 video", text(item(), replaced))
+        assertEquals("Nothing to compress", text(replaced))
+    }
+
+    @Test
+    fun aSelectionSaysHowMuchOfItIsLeftOut() {
+        val known = BatchResume.alreadyCompressed(item())
+        assertEquals("No readable videos found.", SelectionText.of(emptyList()))
+        assertEquals("Ready: 1 video selected.", SelectionText.of(listOf(item())))
+        assertEquals("Ready: 2 videos selected.", SelectionText.of(listOf(item(), item())))
+        assertEquals("Ready: 3 videos selected, 1 of them already compressed and left out.", SelectionText.of(listOf(item(), known, item())))
+        assertEquals("This video is already compressed, so it is left out.", SelectionText.of(listOf(known)))
+        assertEquals("All 2 selected videos are already compressed, so they are left out.", SelectionText.of(listOf(known, known)))
+    }
+
+    @Test
+    fun aButtonWithNothingToDoSaysWhy() {
+        fun why(vararg items: BatchVideoItem) = StartButtonText.whyNothing(BatchCompressorUiState(deviceProfile = "test", items = items.toList()))
+        val known = BatchResume.alreadyCompressed(item())
+        assertNull(why(item(), known))
+        assertEquals("This app already compressed this video. To compress one again anyway, say so in its row.", why(known))
+        assertEquals("This app already compressed all of these videos. To compress one again anyway, say so in its row.", why(known, known))
+        assertEquals("Every video here has been dealt with. Select others to go on.", why(known, item(BatchItemStatus.Replaced, terminal = BatchTerminalResult.TRANSCODED_SMALLER)))
+    }
+
+    @Test
+    fun oneOfTheAppsOwnOutputsSaysWhatItIsAndMayBeCompressedAgainOnlyIfAsked() {
+        val made = item().copy(ownOutput = OwnOutput(OwnOutput.Evidence.LEDGER, "This app made this file on Dec 8, 2026: 915.6 MiB became 694.1 MiB."))
+        val leftOut = BatchResume.alreadyCompressed(made)
+        assertEquals("Already compressed", StatusLabel.of(leftOut))
+        assertEquals(
+            "This app made this file on Dec 8, 2026: 915.6 MiB became 694.1 MiB. Left out, because each further round of compression loses a little more.",
+            OwnOutputText.of(leftOut)
+        )
+        // Said once: the row used to say it in its badge, its outcome and its message.
+        assertNull(OutcomeLine.of(leftOut))
+        assertNull(leftOut.message)
+        assertEquals("Compress it again anyway", OwnOutputText.choice(leftOut))
+
+        val takenIn = BatchResume.takenIn(leftOut)
+        assertTrue(BatchResume.isRemaining(takenIn) && OwnOutputText.canChoose(takenIn))
+        assertTrue(OwnOutputText.of(takenIn)!!.endsWith("You chose to compress it again, which loses a little more."))
+        assertEquals("Leave it out after all", OwnOutputText.choice(takenIn))
+        assertEquals(leftOut, BatchResume.alreadyCompressed(takenIn))
+
+        // Once a run has worked on it the choice is made, and what it was still stands.
+        val worked = takenIn.copy(status = BatchItemStatus.Done, terminalResult = BatchTerminalResult.TRANSCODED_SMALLER)
+        assertFalse(OwnOutputText.canChoose(worked))
+        assertEquals(made.ownOutput!!.note, OwnOutputText.of(worked))
+        assertNull(OwnOutputText.of(item()))
+        assertFalse(OwnOutputText.canChoose(item()))
+        // A name proves little, so the row claims no more than the name.
+        assertTrue(OwnOutput.NAMED.note.startsWith("Its name ends"))
     }
 
     @Test

@@ -147,6 +147,8 @@ object OutcomeLine {
 
     fun of(item: BatchVideoItem): OriginalStatus.Line? {
         val terminal = item.terminalResult ?: return null
+        // The badge says it, and [OwnOutputText] says how the app knows.
+        if (terminal == BatchTerminalResult.SKIPPED_ALREADY_COMPRESSED) return null
         val text = when {
             terminal.isFailure -> terminal.label
             StatusLabel.isAtRisk(item) -> "${terminal.label}, but replacing the original failed"
@@ -255,6 +257,20 @@ object SettingsLine {
     ).joinToString(" • ") + if (state.isCompressing) ". Fixed while the batch runs." else ""
 }
 
+/** What was selected, before a run has done anything with it. */
+object SelectionText {
+    fun of(items: List<BatchVideoItem>): String {
+        val leftOut = items.count { it.isAlreadyCompressed }
+        return when {
+            items.isEmpty() -> "No readable videos found."
+            leftOut == 0 -> "Ready: ${items.size} video${if (items.size == 1) "" else "s"} selected."
+            items.size == 1 -> "This video is already compressed, so it is left out."
+            leftOut == items.size -> "All ${items.size} selected videos are already compressed, so they are left out."
+            else -> "Ready: ${items.size} videos selected, $leftOut of them already compressed and left out."
+        }
+    }
+}
+
 /** The main button, named for what it does to the videos on screen as they stand. */
 object StartButtonText {
     fun of(state: BatchCompressorUiState): String {
@@ -262,10 +278,35 @@ object StartButtonText {
         return when {
             count == 0 -> "Nothing to compress"
             state.stoppedRun != null -> "Start over with all $count"
-            state.items.any { !it.isAlreadyCompressed && it.terminalResult != null } -> "Compress all $count again"
+            state.startsWithTheRest -> "Compress the ${state.remainingCount} not done yet"
+            state.items.any { !it.isAlreadyCompressed && it.terminalResult != null && !BatchResume.isSettled(it) } -> "Compress all $count again"
             else -> "Compress $count video${if (count == 1) "" else "s"}"
         }
     }
+
+    /** Why the button does nothing, when it does; null while it has something to do. */
+    fun whyNothing(state: BatchCompressorUiState): String? = when {
+        state.compressibleCount > 0 -> null
+        state.items.all { it.isAlreadyCompressed } ->
+            "This app already compressed ${if (state.items.size == 1) "this video" else "all of these videos"}. To compress one again anyway, say so in its row."
+        else -> "Every video here has been dealt with. Select others to go on."
+    }
+}
+
+/** What a row says about a video that is one of this app's own outputs, and the choice it offers. */
+object OwnOutputText {
+    fun of(item: BatchVideoItem): String? = item.ownOutput?.let { own ->
+        when {
+            item.isAlreadyCompressed -> "${own.note} Left out, because each further round of compression loses a little more."
+            item.terminalResult == null -> "${own.note} You chose to compress it again, which loses a little more."
+            else -> own.note
+        }
+    }
+
+    /** Only a video that no run has worked on can be taken in or left out. */
+    fun canChoose(item: BatchVideoItem): Boolean = item.ownOutput != null && (item.isAlreadyCompressed || BatchResume.isUntried(item))
+
+    fun choice(item: BatchVideoItem): String = if (item.isAlreadyCompressed) "Compress it again anyway" else "Leave it out after all"
 }
 
 /** Asking before copies that exist only inside the app are lost with the list that shows them. */

@@ -58,8 +58,10 @@ data class JournaledVideo(
     val height: Int,
     val fps: Float,
     val durationMs: Long,
-    /** Recognised as an earlier output of this app, so no run works on it. */
+    /** One of this app's own outputs that the user did not ask to compress again, so no run works on it. */
     val alreadyCompressed: Boolean = false,
+    /** Why the video is taken for such an output, whether or not it is left out. */
+    val ownOutput: OwnOutput? = null,
     /** Times the process died while this video was being worked on, over every run that tried it. */
     val interruptions: Int = 0,
     /** Null until the video is done. */
@@ -103,7 +105,8 @@ internal object BatchJournalFormat {
                 line(
                     "video", "i" to index, "uri" to video.uri, "name" to video.name, "bytes" to video.sourceBytes,
                     "w" to video.width, "h" to video.height, "fps" to video.fps, "ms" to video.durationMs,
-                    "own" to video.alreadyCompressed.takeIf { it }, "died" to video.interruptions.takeIf { it > 0 }
+                    "own" to video.alreadyCompressed.takeIf { it }, "ownBy" to video.ownOutput?.evidence?.code, "ownNote" to video.ownOutput?.note,
+                    "died" to video.interruptions.takeIf { it > 0 }
                 )
             )
             video.result?.let { append(ended(index, it)) }
@@ -193,6 +196,7 @@ internal object BatchJournalFormat {
                     fps = record["fps"]?.toFloatOrNull() ?: 0f,
                     durationMs = record["ms"]?.toLongOrNull() ?: 0L,
                     alreadyCompressed = record["own"] == "true",
+                    ownOutput = OwnOutput.Evidence.of(record["ownBy"])?.let { OwnOutput(it, record["ownNote"] ?: "") },
                     interruptions = record["died"]?.toIntOrNull() ?: 0
                 )
                 "start" -> { inFlight = index; replacing = null; stop = null; finished = false }

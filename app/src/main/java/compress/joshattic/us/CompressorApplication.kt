@@ -25,6 +25,11 @@ class CompressorApplication : Application(), ViewModelStoreOwner {
     fun batchViewModel(): BatchCompressorViewModel =
         ViewModelProvider(this, ViewModelProvider.AndroidViewModelFactory.getInstance(this))[BatchCompressorViewModel::class.java]
 
+    /** What this app has made, for every batch and every screen. Files older than the ledger come from the runs' own records. */
+    val outputLedger: OutputLedger by lazy {
+        OutputLedger.inFilesDir(filesDir) { RunHistory.madeFiles(EvidenceStorage.root(this)) }
+    }
+
     private var startedActivities = 0
 
     /** Whether any of the app's screens is showing. Main thread. */
@@ -47,7 +52,11 @@ class CompressorApplication : Application(), ViewModelStoreOwner {
         Thread({ ProcessExitRecorder.recordPreviousExits(this) }, "exit-reasons").start()
         // Bring what earlier builds left behind within the evidence budget. On the first start
         // after updating from a build without one, this is the one-time cleanup: probe clips go,
-        // every run record, crash report and learned result stays.
-        Thread({ runCatching { EvidenceStorage.sweep(this) } }, "evidence-sweep").start()
+        // every run record, crash report and learned result stays. First, what those records tell
+        // that the app now remembers for itself: a sweep may drop the oldest of them.
+        Thread({
+            outputLedger.open()
+            runCatching { EvidenceStorage.sweep(this) }
+        }, "evidence-sweep").start()
     }
 }

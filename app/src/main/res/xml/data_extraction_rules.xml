@@ -19,7 +19,11 @@
     <!-- What a device-harness run keeps in the app (HarnessCopies, HarnessScope): its allowlist,
          results, rendered states, its own learning journal and, while a replacement case runs or
          after one that stopped, rollback copies of a disposable copy of a user's video. -->
+    <!-- The ledger of files this app made (OutputLedger) holds content fingerprints and no names. It
+         stays out of the cloud, and goes along to a new phone with the videos it is about: there it
+         keeps the app from compressing its own outputs a second time. -->
     <cloud-backup>
+        <exclude domain="file" path="history" />
         <exclude domain="file" path="replace_recovery" />
         <exclude domain="file" path="diagnostics" />
         <exclude domain="file" path="learning" />

@@ -37,23 +37,27 @@ object SourceFingerprint {
 
     /** Reads the chunks of [uri]; null when the source cannot be read. Never throws. */
     fun of(context: Context, uri: Uri, size: Long): String? = runCatching {
-        val chunks = context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
-            java.io.FileInputStream(pfd.fileDescriptor).channel.use { ch ->
-                offsets(size).map { offset ->
-                    val len = minOf(if (size <= 3L * CHUNK) size else CHUNK.toLong(), size - offset).toInt()
-                    val buf = java.nio.ByteBuffer.allocate(len)
-                    var pos = offset
-                    while (buf.hasRemaining()) {
-                        val n = ch.read(buf, pos)
-                        if (n <= 0) break
-                        pos += n
-                    }
-                    buf.array().copyOf(buf.position())
-                }
-            }
-        } ?: return null
-        digest(size, chunks)
+        context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+            java.io.FileInputStream(pfd.fileDescriptor).channel.use { read(it, size) }
+        }
     }.getOrNull()
+
+    /** The same of a file of the app's own: what the file will have wherever it is copied to, byte for byte. */
+    fun of(file: File): String? = runCatching {
+        java.io.FileInputStream(file).channel.use { read(it, it.size()) }
+    }.getOrNull()
+
+    private fun read(channel: java.nio.channels.FileChannel, size: Long): String = digest(size, offsets(size).map { offset ->
+        val len = minOf(if (size <= 3L * CHUNK) size else CHUNK.toLong(), size - offset).toInt()
+        val buf = java.nio.ByteBuffer.allocate(len)
+        var pos = offset
+        while (buf.hasRemaining()) {
+            val n = channel.read(buf, pos)
+            if (n <= 0) break
+            pos += n
+        }
+        buf.array().copyOf(buf.position())
+    })
 
     /** One hash over every job's fingerprint, order-independent: the batch's source manifest. */
     fun manifest(entries: Map<String, String?>): String =

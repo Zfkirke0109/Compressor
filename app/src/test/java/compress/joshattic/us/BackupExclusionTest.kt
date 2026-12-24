@@ -57,6 +57,16 @@ class BackupExclusionTest {
         assertExcludesAll("device-transfer", section(extraction, "device-transfer"))
     }
 
+    /** The files this app made move to a new phone with the user's videos, and so does the knowledge of them; no cloud needs it. */
+    @Test fun theLedgerOfOutputsGoesToANewPhoneAndToNoCloud() {
+        val ledger = exclusion("file", OutputLedger.DIRECTORY)
+        val extraction = rules("data_extraction_rules.xml")
+        assertTrue(ledger.containsMatchIn(section(extraction, "cloud-backup")))
+        assertFalse(ledger.containsMatchIn(section(extraction, "device-transfer")))
+        // Before Android 12 one set of rules serves both.
+        assertTrue(ledger.containsMatchIn(section(rules("backup_rules.xml"), "full-backup-content")))
+    }
+
     @Test fun privateFilesAreKeptOutOfTheBackupOfOlderAndroidVersions() {
         assertExcludesAll("full-backup-content", section(rules("backup_rules.xml"), "full-backup-content"))
     }

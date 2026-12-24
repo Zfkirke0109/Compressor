@@ -99,8 +99,8 @@ enum class BatchTerminalResult(
     /** Container/codec the MP4 remux path cannot carry (e.g. VP9/Opus in WebM/MKV). */
     UNSUPPORTED_CONTAINER("Unsupported container or codec: original kept", "Failed", countsAsRealCompression = false, isFailure = true),
 
-    /** Input was already a Compressor output; skipped by design. */
-    SKIPPED_ALREADY_COMPRESSED("Skipped: this app already compressed it", "Already compressed", countsAsRealCompression = false),
+    /** The input is one of this app's own outputs, by its ledger or by its name ([OwnOutput]); left out by design. */
+    SKIPPED_ALREADY_COMPRESSED("Left out: already compressed", "Already compressed", countsAsRealCompression = false),
 
     /**
      * On-device pixel measurement (VMAF probe windows or output certification) proved that a

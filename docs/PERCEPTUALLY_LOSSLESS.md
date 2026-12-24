@@ -352,6 +352,7 @@ fails before producing a candidate now counts in the denominator. Stage events c
 | A certification that measured nothing keeping a transcode | until the October 1 review an unavailable certification stood at or above the default ratio (probe basis) or always (no probe basis). Only a fully scored, passing sample now lets a PL transcode stand (`dc25a35`); NaN, infinite or negative window scores are absent evidence, not a measurement or a pass, and a window whose per-frame scores are incomplete is unavailable. Sources certification cannot reach at all (HDR, codec downgrade, above the scoring cap, no scorer) are now planned as keep-original instead of being encoded and accepted on structural checks |
 | A floor-recovery sample too small to decide teaching a quality failure | b177 F6: a bitrate-floor failure whose recovery pixels measured nothing below the bar (too few frames, partial, or a pass) now teaches nothing; a measured recovery failure steps up (`LearningEvidencePolicy`, `FloorRecoveryLearningTest`). Since the October 1 review the floor alone (no recovery, nothing scored, or misaligned frames) teaches nothing either, and a floor failure beside any other failed check is pipeline evidence. Misalignment still rejects but is not labelled "would degrade" and is not learned. The original is kept in every case |
 | A window that runs for minutes looking like a hung row | b177 WP2: per-window wall and CPU time by stage (`WindowTiming`: queue waits, v0, flush, CAMBI, v1, decoder threads, process CPU); a 10-minute wall ceiling per window checked between frame pairs (then "unavailable" with the reason); cooperative cancellation on the scoring thread that closes native sessions on that same thread and never races a running native call |
+| A file that was already compressed by this app | certification compares a copy with the file as it is now, so it cannot see what an earlier round took. A replaced original keeps its name, and until December 24 only the name was looked at: all three files that the last December 8 batch compressed were the app's own outputs, and one video went through three rounds (960.1, 727.8, 694.4, then 541.9 MB). The app now keeps a ledger of the files it made (`OutputLedger`: size, content fingerprint, picture and length, no names) and leaves one of them out when it is selected again. Files made before the ledger are read back once from the runs' own records. Compressing one again takes a choice on its own row |
 | A metric that is not the definition | Section 4 |
 
 ## 6. What the label means on screen
@@ -376,7 +377,8 @@ fails before producing a candidate now counts in the denominator. Stage events c
   how a smaller copy would have looked (HDR, above the scoring limit, no scorer, or a guess from the
   kind of video). *Not verified*: a re-encode ran and could not be shown to be safe. *Kept (learned)*:
   earlier videos like it failed. The row adds the scores: those of the accepted copy, or of the try
-  that came closest.
+  that came closest. *Already compressed*: the file is one of this app's own outputs, by the ledger
+  of what it made, or its name ends the way such an output's does; the row says which.
 - **A rejected candidate never carries a success verdict.** The job record's `verdict`,
   `verified` and `replacementSafe` are the *final* outcome (`FinalAcceptance`); the structural
   verifier's own verdict is kept as `structuralVerdict` / `structuralVerified`, and a discarded

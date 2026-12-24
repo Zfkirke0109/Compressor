@@ -57,6 +57,18 @@ internal object BatchResume {
         !item.isAlreadyCompressed && (item.terminalResult == null || item.terminalResult == BatchTerminalResult.CANCELLED) &&
             item.status != BatchItemStatus.Failed && item.status != BatchItemStatus.Skipped
 
+    /** Whether no run has got to this video yet. */
+    fun isUntried(item: BatchVideoItem): Boolean = !item.isAlreadyCompressed && item.terminalResult == null &&
+        item.status == BatchItemStatus.Pending
+
+    /**
+     * Whether this row's file is no longer the video the row describes: its original was replaced, or
+     * was being replaced when that failed. A new run leaves the row as it is. On Dec 8 2026 one that
+     * did not encoded a replaced file again under the size and bitrate of the original it no longer
+     * was. Selected again, the file is read afresh and known for one of the app's own.
+     */
+    fun isSettled(item: BatchVideoItem): Boolean = item.status == BatchItemStatus.Replaced || StatusLabel.isAtRisk(item)
+
     /** The row's result as the journal keeps it; null while there is none. A cancelled video has none. */
     fun resultOf(item: BatchVideoItem): JournaledResult? =
         if (item.terminalResult == null || item.terminalResult == BatchTerminalResult.CANCELLED) null else JournaledResult(
@@ -86,6 +98,7 @@ internal object BatchResume {
                     fps = item.originalFps,
                     durationMs = item.durationMs,
                     alreadyCompressed = item.isAlreadyCompressed,
+                    ownOutput = item.ownOutput,
                     interruptions = item.interruptions,
                     result = if (item.isAlreadyCompressed) null else resultOf(item)
                 )
@@ -132,6 +145,7 @@ internal object BatchResume {
             originalHeight = video.height,
             originalFps = video.fps,
             durationMs = video.durationMs,
+            ownOutput = video.ownOutput,
             interruptions = video.interruptions
         )
         if (replacement != null) {
@@ -177,13 +191,20 @@ internal object BatchResume {
     private fun failed(base: BatchVideoItem, message: String) =
         base.copy(status = BatchItemStatus.Failed, terminalResult = BatchTerminalResult.FAILED, progress = 1f, message = message)
 
+    /** One of this app's own outputs, left out of the run. What it is, is in [BatchVideoItem.ownOutput]. */
     fun alreadyCompressed(item: BatchVideoItem): BatchVideoItem = item.copy(
         isAlreadyCompressed = true,
         status = BatchItemStatus.Skipped,
         progress = 1f,
         targetOutputSize = 0L,
+        recommendation = null,
         terminalResult = BatchTerminalResult.SKIPPED_ALREADY_COMPRESSED,
-        message = "Already compressed by Compressor — skipped."
+        message = null
+    )
+
+    /** The same video in the run after all, because the user asked for it. */
+    fun takenIn(item: BatchVideoItem): BatchVideoItem = item.copy(
+        isAlreadyCompressed = false, status = BatchItemStatus.Pending, progress = 0f, terminalResult = null, message = null
     )
 
     private fun withResult(

@@ -257,13 +257,11 @@ private fun BatchCompressorScreen(
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.error
                             )
-                            ListBlock.START -> Button(
-                                onClick = {
-                                    unlessCopiesAreLost(UnsavedCopiesText.Action.START_OVER) { startRun { viewModel.startCompression(context) } }
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                                enabled = !state.selectionBusy
-                            ) { Text(StartButtonText.of(state)) }
+                            ListBlock.START -> StartButton(state) {
+                                val start = { startRun { viewModel.startCompression(context) } }
+                                // Going on with the rest makes nothing again, so it deletes no copy.
+                                if (state.startsWithTheRest) start() else unlessCopiesAreLost(UnsavedCopiesText.Action.START_OVER, start)
+                            }
                             ListBlock.OUTPUTS -> OutputActions(
                                 state = state,
                                 preparingShare = preparingShare,
@@ -307,10 +305,25 @@ private fun BatchCompressorScreen(
                         replaceOriginals = state.replaceOriginals,
                         settings = BatchSettingsView(state.qualityPreset, state.codecOption, state.frameRateOption),
                         queuedCount = state.items.count { it.status == BatchItemStatus.Pending && !it.isAlreadyCompressed },
-                        onApplyRecommendation = { viewModel.applyRecommendation(item.sourceUri) }
+                        onApplyRecommendation = { viewModel.applyRecommendation(item.sourceUri) },
+                        onCompressAgain = { again -> viewModel.compressAgain(item.sourceUri, again) }
                     )
                 }
             }
+        }
+    }
+}
+
+/** The main button. With nothing to compress it is off, and says under itself why. */
+@Composable
+internal fun StartButton(state: BatchCompressorUiState, onStart: () -> Unit) {
+    val whyNothing = StartButtonText.whyNothing(state)
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Button(onClick = onStart, modifier = Modifier.fillMaxWidth(), enabled = !state.selectionBusy && whyNothing == null) {
+            Text(StartButtonText.of(state))
+        }
+        whyNothing?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -1387,7 +1400,8 @@ internal fun BatchItemCard(
     replaceOriginals: Boolean,
     settings: BatchSettingsView,
     queuedCount: Int,
-    onApplyRecommendation: () -> Unit
+    onApplyRecommendation: () -> Unit,
+    onCompressAgain: (Boolean) -> Unit = {}
 ) {
     val skipped = item.status == BatchItemStatus.Skipped || item.isAlreadyCompressed
     val cardColors = CardDefaults.outlinedCardColors(
@@ -1421,6 +1435,20 @@ internal fun BatchItemCard(
                 Text(line, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
 
+            OwnOutputText.of(item)?.let { line ->
+                Text(
+                    line,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.testTag(ItemCardTags.OWN_OUTPUT)
+                )
+                if (!batchRunning && OwnOutputText.canChoose(item)) {
+                    TextButton(onClick = { onCompressAgain(item.isAlreadyCompressed) }, modifier = Modifier.testTag(ItemCardTags.COMPRESS_AGAIN)) {
+                        Text(OwnOutputText.choice(item))
+                    }
+                }
+            }
+
             if (item.status == BatchItemStatus.Compressing) {
                 ActiveItemBlock(item)
             } else {
@@ -1445,6 +1473,8 @@ internal object ItemCardTags {
     const val OUTCOME = "item-outcome"
     const val MEASURED_QUALITY = "item-measured-quality"
     const val DETAILS_TOGGLE = "item-details-toggle"
+    const val OWN_OUTPUT = "item-own-output"
+    const val COMPRESS_AGAIN = "item-compress-again"
     const val SUGGESTION_TOGGLE = "item-suggestion-toggle"
     const val APPLY_TO_BATCH = "item-apply-to-batch"
 }
