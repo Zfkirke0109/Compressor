@@ -1,6 +1,7 @@
 package compress.joshattic.us
 
 import android.content.Context
+import android.net.Uri
 import android.os.PowerManager
 import android.util.Log
 import java.util.concurrent.atomic.AtomicBoolean
@@ -15,6 +16,9 @@ interface BatchExecutionSink {
     fun stopForegroundProtection()
     fun acquireCpuWakeLock()
     fun releaseCpuWakeLock()
+
+    /** Starts the wake lock's time limit over. Only ever called while it is held. */
+    fun renewCpuWakeLock() = Unit
 }
 
 /**
@@ -36,6 +40,15 @@ class BatchExecutionGuard(private val sink: BatchExecutionSink) {
         sink.acquireCpuWakeLock()
     }
 
+    /**
+     * Called as each item starts, so a run that is still working never outlives its wake lock. The
+     * lock's limit is a leak guard of 3 hours and a batch can take longer: past it, the CPU slept
+     * whenever the screen was off. No-op when inactive.
+     */
+    fun renew() {
+        if (active.get()) sink.renewCpuWakeLock()
+    }
+
     /** Leave the protected interval, releasing in reverse acquisition order. No-op when inactive. */
     fun end() {
         if (!active.compareAndSet(true, false)) return
@@ -53,14 +66,18 @@ class BatchExecutionGuard(private val sink: BatchExecutionSink) {
  * progressing. The timeout is only a last-resort leak guard — [releaseCpuWakeLock] releases
  * deterministically, and release is idempotent (guarded by isHeld). Holds application context only.
  */
-class AndroidBatchExecutionSink(context: Context) : BatchExecutionSink {
+class AndroidBatchExecutionSink(
+    context: Context,
+    /** Videos the service must be handed so that they stay readable; see [BatchForegroundService.start]. */
+    private val borrowedSources: () -> List<Uri> = { emptyList() }
+) : BatchExecutionSink {
     private val appContext = context.applicationContext
 
     @Volatile
     private var wakeLock: PowerManager.WakeLock? = null
 
     override fun startForegroundProtection() {
-        runCatching { BatchForegroundService.start(appContext) }
+        runCatching { BatchForegroundService.start(appContext, borrowedSources()) }
             .onFailure { Log.w(TAG, "foreground start failed: ${it.message}") }
     }
 
@@ -80,6 +97,12 @@ class AndroidBatchExecutionSink(context: Context) : BatchExecutionSink {
         }.onFailure { Log.w(TAG, "wake lock acquire failed: ${it.message}") }
     }
 
+    // The lock is not reference counted: acquiring it again only moves its limit.
+    override fun renewCpuWakeLock() {
+        runCatching { wakeLock?.acquire(WAKELOCK_TIMEOUT_MS) }
+            .onFailure { Log.w(TAG, "wake lock renew failed: ${it.message}") }
+    }
+
     override fun releaseCpuWakeLock() {
         runCatching { wakeLock?.let { if (it.isHeld) it.release() } }
             .onFailure { Log.w(TAG, "wake lock release failed: ${it.message}") }
@@ -91,8 +114,8 @@ class AndroidBatchExecutionSink(context: Context) : BatchExecutionSink {
         private const val TAG = "BatchExecGuard"
         private const val WAKELOCK_TAG = "galaxycompressor:batch"
 
-        // Leak-guard bound ONLY; end() releases deterministically long before this fires. Sized
-        // above any plausible single batch and within the same hours-scale envelope as the FGS.
+        // Leak-guard bound ONLY; end() releases deterministically long before this fires. Each item
+        // renews it, so it has to outlast one video, not a whole batch.
         private const val WAKELOCK_TIMEOUT_MS = 3L * 60L * 60L * 1000L
     }
 }

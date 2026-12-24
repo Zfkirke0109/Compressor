@@ -216,12 +216,14 @@ object ReplacementRecovery {
      *
      * @param targetSha256 the user's file as it is now, for an entry that reached STAGED; null when unreadable.
      * @param preserve saves a copy to the gallery, held to the digest given when there is one.
+     * @param settled told what became of each replacement whose entry could be read.
      */
     internal fun recoverLeftovers(
         directory: File,
         targetSha256: (ReplacementJournalEntry) -> String?,
         preserve: (ReplacementLeftover, expectedSha256: String?) -> GalleryPublication.Result,
-        log: (String) -> Unit = {}
+        log: (String) -> Unit = {},
+        settled: (ReplacementJournalEntry, InterruptedReplacement) -> Unit = { _, _ -> }
     ): StartupResult = ReplacementJournal.withClaimedLeftovers(directory) { leftovers ->
         var preserved = 0
         var held = 0
@@ -241,6 +243,9 @@ object ReplacementRecovery {
             log("replacement recovery; job=${journal?.jobId ?: "unknown"}; verdict=${verdict.name}; copyBytes=${copy.length()}")
             if (!verdict.preserveCopy) {
                 ReplacementJournal.discard(copy)
+                journal?.let {
+                    settled(it, if (verdict == Verdict.REPLACEMENT_COMPLETED) InterruptedReplacement.COMPLETED else InterruptedReplacement.NOT_MADE)
+                }
                 continue
             }
             val saved = runCatching { preserve(leftover, journal?.stagedSha256) }.getOrElse {
@@ -249,6 +254,7 @@ object ReplacementRecovery {
             when (saved) {
                 is GalleryPublication.Result.Published -> {
                     ReplacementJournal.discard(copy)
+                    journal?.let { settled(it, InterruptedReplacement.ORIGINAL_PRESERVED) }
                     preserved++
                 }
                 is GalleryPublication.Result.Failed -> {
@@ -256,6 +262,7 @@ object ReplacementRecovery {
                         "replacement recovery; job=${journal?.jobId ?: "unknown"}; gallery copy not confirmed; stage=${saved.stage}; " +
                             "${saved.detail}; cleanupFailed=${saved.cleanupFailed}; the rollback copy is kept"
                     )
+                    journal?.let { settled(it, InterruptedReplacement.ORIGINAL_HELD) }
                     held++
                 }
             }

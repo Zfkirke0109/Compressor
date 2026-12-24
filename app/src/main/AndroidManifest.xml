@@ -91,6 +91,11 @@
             android:exported="false"
             android:foregroundServiceType="mediaProcessing|dataSync" />
 
+        <!-- The Stop button on the batch's notification. Not exported: nothing else can press it. -->
+        <receiver
+            android:name=".BatchActionReceiver"
+            android:exported="false" />
+
         <provider
             android:name="rikka.shizuku.ShizukuProvider"
             android:authorities="${applicationId}.shizuku"

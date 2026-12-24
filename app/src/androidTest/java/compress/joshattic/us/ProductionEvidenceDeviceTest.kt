@@ -22,6 +22,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeFalse
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -148,6 +149,17 @@ class ProductionEvidenceDeviceTest {
 
     @Test
     fun aRealPerceptuallyLosslessBatchWritesTheB177EvidenceFields() {
+        // The app's own view model keeps its run on disk, so this one would take the place of the user's.
+        val journal = BatchJournal.inFilesDir(context.filesDir)
+        assumeFalse("the app still holds a run to resume or copies to save: open it and finish or clear them first", journal.exists)
+        try {
+            runBatchAndCheckItsRecords()
+        } finally {
+            journal.discard()
+        }
+    }
+
+    private fun runBatchAndCheckItsRecords() {
         val path = InstrumentationRegistry.getArguments().getString("sourceVideo")
         assumeTrue("pass -e sourceVideo <path> (see PipelineDeviceTest)", !path.isNullOrBlank())
         val source = File(context.cacheDir, "evidence_test_source.mp4").also { scratch += it }

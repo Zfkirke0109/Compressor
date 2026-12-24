@@ -2,6 +2,7 @@ package compress.joshattic.us
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -47,6 +48,15 @@ class ProcessExitPlanTest {
         listOf(4, 5, 6, 7).forEach { assertTrue(ProcessExitPlan.reasonName(it), ProcessExitPlan.isFailure(it)) }
         // LOW_MEMORY, USER_REQUESTED, USER_STOPPED, PACKAGE_UPDATED, SIGNALED, EXIT_SELF, OTHER.
         listOf(3, 10, 11, 16, 2, 1, 13).forEach { assertFalse(ProcessExitPlan.reasonName(it), ProcessExitPlan.isFailure(it)) }
+    }
+
+    @Test
+    fun theUserIsToldWhyInWordsAndOnlyWhenAndroidKnows() {
+        assertEquals("Android closed the app to free memory.", ProcessExitPlan.explanation(3))
+        assertEquals("The app crashed.", ProcessExitPlan.explanation(5))
+        assertEquals("The app was closed.", ProcessExitPlan.explanation(10))
+        // UNKNOWN, SIGNALED, OTHER, FREEZER and anything newer: the general sentence serves better.
+        listOf(0, 2, 13, 14, 99).forEach { assertNull("$it", ProcessExitPlan.explanation(it)) }
     }
 
     @Test

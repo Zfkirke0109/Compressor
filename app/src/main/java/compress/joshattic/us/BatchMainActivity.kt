@@ -13,7 +13,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.activity.viewModels
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.lazy.LazyColumn
@@ -44,12 +43,12 @@ import java.util.ArrayList
 import java.util.Date
 
 class BatchMainActivity : ComponentActivity() {
-    private val viewModel by viewModels<BatchCompressorViewModel>()
+    // The process's, not this screen's: a batch goes on when its screen closes (CompressorApplication).
+    private val viewModel by lazy { (application as CompressorApplication).batchViewModel() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val startupIntent = intent
         setContent {
             CompressorTheme {
                 BatchCompressorScreen(
@@ -58,7 +57,10 @@ class BatchMainActivity : ComponentActivity() {
                 )
             }
         }
-        consumeIncomingVideos(startupIntent, fromActivityCreation = true)
+        consumeIncomingVideos(
+            intent,
+            isReplay = savedInstanceState != null || (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
+        )
         // Diagnostics-only: logs real encoder capabilities once per process in debug builds.
         EncoderCapabilityDiagnostics.dumpOnceInBackground(this)
     }
@@ -66,11 +68,11 @@ class BatchMainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        consumeIncomingVideos(intent, fromActivityCreation = false)
+        consumeIncomingVideos(intent, isReplay = false)
     }
 
-    private fun consumeIncomingVideos(intent: Intent?, fromActivityCreation: Boolean) {
-        viewModel.receiveSharedVideos(this, extractIncomingVideoUris(intent), fromActivityCreation)
+    private fun consumeIncomingVideos(intent: Intent?, isReplay: Boolean) {
+        viewModel.receiveSharedVideos(this, extractIncomingVideoUris(intent), isReplay)
     }
 
     @Suppress("DEPRECATION")
@@ -120,9 +122,7 @@ private fun BatchCompressorScreen(
     val metadataAccessLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
         onResult = { granted ->
-            if (granted && state.items.isNotEmpty()) {
-                viewModel.loadUris(context, state.items.map { it.sourceUri })
-            }
+            if (granted) viewModel.refreshSourceMetadata(context)
             if (granted && pickAfterMetadataGrant) {
                 pickVideos.launch(arrayOf("video/*"))
             }
@@ -132,9 +132,16 @@ private fun BatchCompressorScreen(
     val requestOriginalMediaAccess = {
         if (needsOriginalMediaLocationPermission(context)) {
             metadataAccessLauncher.launch(Manifest.permission.ACCESS_MEDIA_LOCATION)
-        } else if (state.items.isNotEmpty()) {
-            viewModel.loadUris(context, state.items.map { it.sourceUri })
+        } else {
+            viewModel.refreshSourceMetadata(context)
         }
+    }
+    // The answer changes nothing about the run: it starts either way, and from the next second on its
+    // progress is visible outside the app if the user allowed that.
+    val notificationAccess = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    val startRun: (() -> Unit) -> Unit = { start ->
+        start()
+        if (needsNotificationPermission(context)) notificationAccess.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 
     LaunchedEffect(Unit) {
@@ -200,6 +207,17 @@ private fun BatchCompressorScreen(
                 }
             }
 
+            state.stoppedRun?.takeIf { !state.selectionBusy }?.let { stopped ->
+                item {
+                    StoppedRunCard(
+                        stopped = stopped,
+                        state = state,
+                        onResume = { startRun { viewModel.resumeStoppedRun(context) } },
+                        onDismiss = viewModel::dismissStoppedRun
+                    )
+                }
+            }
+
             item { BatchSettingsCard(state, viewModel, context, requestOriginalMediaAccess) }
             item {
                 DiagnosticsExportCard(
@@ -221,7 +239,7 @@ private fun BatchCompressorScreen(
                     item {
                         HighQualityRetryCard(
                             count = state.highQualityRetryCount,
-                            onRetry = { viewModel.retryUnshrunkAsHighQuality(context) }
+                            onRetry = { startRun { viewModel.retryUnshrunkAsHighQuality(context) } }
                         )
                     }
                 }
@@ -238,7 +256,7 @@ private fun BatchCompressorScreen(
                 item {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Button(
-                            onClick = { viewModel.startCompression(context) },
+                            onClick = { startRun { viewModel.startCompression(context) } },
                             modifier = Modifier.weight(1f),
                             enabled = !state.selectionBusy
                         ) { Text("Compress ${state.items.size}") }
@@ -310,6 +328,27 @@ private fun BatchCompressorScreen(
                     )
                 }
             }
+        }
+    }
+}
+
+/**
+ * A run that ended before all its videos were done: why, what it finished, and a way to go on. Shown
+ * after a stop and after a restart alike. It says when going on will replace originals, because the
+ * settings came back with the run and the switch may be off screen.
+ */
+@Composable
+private fun StoppedRunCard(stopped: StoppedRun, state: BatchCompressorUiState, onResume: () -> Unit, onDismiss: () -> Unit) {
+    val text = StoppedRunText.of(stopped, state)
+    OutlinedCard(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(text.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSecondaryContainer)
+            Text(text.body, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSecondaryContainer)
+            Button(onClick = onResume, modifier = Modifier.fillMaxWidth()) { Text(text.action) }
+            TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text("Leave it as it is") }
         }
     }
 }
@@ -1689,6 +1728,11 @@ private fun needsOriginalMediaLocationPermission(context: Context): Boolean {
             Manifest.permission.ACCESS_MEDIA_LOCATION
         ) != PackageManager.PERMISSION_GRANTED
 }
+
+/** Without it a batch still runs protected, but nothing shows it outside the app. Asked for since Android 13. */
+private fun needsNotificationPermission(context: Context): Boolean =
+    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
 
 private suspend fun shareCompressedOutputs(context: Context, viewModel: BatchCompressorViewModel) {
     val state = viewModel.uiState.value

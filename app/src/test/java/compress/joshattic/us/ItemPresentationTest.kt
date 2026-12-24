@@ -191,11 +191,12 @@ class ItemPresentationTest {
 
     @Test
     fun everyBatchEndingAndTheRowsResultBlockUseTheseWords() {
-        // The words are tested here; this pins that the app shows them. A batch ends in three places
-        // (finished, cancelled, stopped by an unhandled failure), and each must carry the warning.
+        // The words are tested here; this pins that the app shows them. A batch's rows reach the user
+        // in four places (finished, stopped, stopped by an unhandled failure, and brought back after
+        // the process ended), and each must carry the warning.
         val root = listOf("src/main/java", "app/src/main/java").map { java.io.File(it) }.first { it.isDirectory }
         val viewModel = root.walkTopDown().single { it.name == "BatchCompressorViewModel.kt" }.readText()
-        assertEquals(2, Regex("""errorMessage = BatchEndNotice\.warning\(""").findAll(viewModel).count())
+        assertEquals(3, Regex("""errorMessage = BatchEndNotice\.warning\(""").findAll(viewModel).count())
         assertEquals(1, Regex("""errorMessage = BatchEndNotice\.stopped\(""").findAll(viewModel).count())
         assertEquals(1, Regex("""statusMessage = BatchEndNotice\.finished\(""").findAll(viewModel).count())
         assertFalse(viewModel.contains("by real compression.\""))

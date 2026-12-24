@@ -23,6 +23,7 @@
         <exclude domain="file" path="replace_recovery" />
         <exclude domain="file" path="diagnostics" />
         <exclude domain="file" path="learning" />
+        <exclude domain="file" path="batch_journal" />
         <exclude domain="file" path="pllab" />
         <exclude domain="sharedpref" path="smart_perceptual_profiles_v4.xml" />
     </cloud-backup>
@@ -30,6 +31,7 @@
         <exclude domain="file" path="replace_recovery" />
         <exclude domain="file" path="diagnostics" />
         <exclude domain="file" path="learning" />
+        <exclude domain="file" path="batch_journal" />
         <exclude domain="file" path="pllab" />
         <exclude domain="sharedpref" path="smart_perceptual_profiles_v4.xml" />
     </device-transfer>

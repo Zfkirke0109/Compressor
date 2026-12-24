@@ -33,6 +33,9 @@ class BackupExclusionTest {
     private val staysOnThisPhone = listOf(
         "file" to "replace_recovery", "file" to "diagnostics",
         "file" to "learning", "sharedpref" to "smart_perceptual_profiles_v4.xml",
+        // The run now in progress or stopped (BatchJournal): the names of the user's videos, and
+        // addresses that mean nothing on another phone.
+        "file" to BatchJournal.DIRECTORY,
         // A device-harness run's folder: rollback copies of a disposable copy of a user's video
         // while a replacement case runs, and the run's own learning journal.
         "file" to "pllab"
