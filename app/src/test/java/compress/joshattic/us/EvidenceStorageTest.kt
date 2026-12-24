@@ -49,7 +49,14 @@ class EvidenceStorageTest {
 
     @Test fun usageSeparatesWhatIsKeptFromWhatIsBulky() = inRoot { root ->
         legacyRun(root, 1_000)
-        assertEquals(EvidenceStorage.Usage(clipBytes = 5_000, frameBytes = 100, recordBytes = 500, runs = 1), EvidenceStorage.usage(root))
+        val usage = EvidenceStorage.usage(root)
+        assertEquals(EvidenceStorage.Usage(clipBytes = 5_000, frameBytes = 100, recordBytes = 500, runs = 1), usage)
+        assertEquals("5.5 KB in 1 run, of which 500 B is run history. 100 B of frame traces and 4.9 KB of video clips can be deleted.", usage.describe())
+        assertEquals(
+            "2.0 KB in 3 runs, of which 2.0 KB is run history. No clips or frame traces are stored, so there is nothing to delete.",
+            EvidenceStorage.Usage(recordBytes = 2_048, runs = 3).describe()
+        )
+        assertEquals("Nothing is stored yet.", EvidenceStorage.Usage().describe())
     }
 
     @Test fun clearingByHandKeepsRecordsAndTheRunBeingWritten() = inRoot { root ->

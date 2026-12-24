@@ -97,7 +97,9 @@ class ItemPresentationTest {
         assertFalse(StatusLabel.isAlarming(item(BatchItemStatus.Replaced, terminal = done)))
         // Without a replacement, the terminal result names the row as before.
         assertEquals("Compressed", StatusLabel.of(item(BatchItemStatus.Done, terminal = done)))
-        assertEquals("Already efficient", StatusLabel.of(item(BatchItemStatus.Done, terminal = BatchTerminalResult.ALREADY_HIGHLY_OPTIMIZED)))
+        assertEquals("Not smaller", StatusLabel.of(item(BatchItemStatus.Done, terminal = BatchTerminalResult.ALREADY_HIGHLY_OPTIMIZED)))
+        assertEquals("At quality limit", StatusLabel.of(item(BatchItemStatus.Skipped, terminal = BatchTerminalResult.SKIPPED_WOULD_DEGRADE)))
+        assertEquals("Not measured", StatusLabel.of(item(BatchItemStatus.Done, terminal = BatchTerminalResult.KEPT_NOT_MEASURED)))
         val failed = item(BatchItemStatus.Failed, terminal = BatchTerminalResult.OUTPUT_VALIDATION_FAILED)
         assertEquals("Failed", StatusLabel.of(failed))
         assertTrue(StatusLabel.isAlarming(failed))
@@ -109,40 +111,47 @@ class ItemPresentationTest {
     @Test
     fun theOutcomeLineIsNotASuccessWhenTheReplacementDidNotHappen() {
         val done = BatchTerminalResult.TRANSCODED_SMALLER
-        val success = OriginalStatus.Line("Outcome: Compressed", OriginalStatus.Tone.DONE)
+        val success = OriginalStatus.Line("Compressed: the smaller copy passed every check", OriginalStatus.Tone.DONE)
         // Without a replacement, and after one that was made, the encode's result is the outcome.
         assertEquals(success, OutcomeLine.of(item(BatchItemStatus.Done, terminal = done)))
         assertEquals(success, OutcomeLine.of(item(BatchItemStatus.Replaced, terminal = done)))
         // A refused replacement whose copy was saved instead is the designed fallback; the badge and the original line say so.
         assertEquals(success, OutcomeLine.of(item(BatchItemStatus.SavedCopy, copySaved = true, terminal = done)))
         // The terminal result is the encode's and is settled before the replacement runs: on its own it
-        // read "Outcome: Compressed", in the colour of a success, under "Original at risk".
+        // read "Compressed", in the colour of a success, under "Original at risk".
         for (outcome in listOf(ReplacementOutcome.AT_RISK_ORIGINAL_PRESERVED, ReplacementOutcome.AT_RISK_RECOVERY_RETAINED)) {
             for (saved in listOf(true, false, null)) {
                 val line = OutcomeLine.of(item(BatchItemStatus.SavedCopy, replacementOutcome = outcome, copySaved = saved, terminal = done))
-                assertEquals(OriginalStatus.Line("Outcome: Compressed, but replacing the original failed", OriginalStatus.Tone.WARNING), line)
+                assertEquals(OriginalStatus.Line("Compressed: the smaller copy passed every check, but replacing the original failed", OriginalStatus.Tone.WARNING), line)
             }
         }
         for (saved in listOf(false, null)) {
             val line = OutcomeLine.of(item(BatchItemStatus.SavedCopy, copySaved = saved, terminal = done))
-            assertEquals(OriginalStatus.Line("Outcome: Compressed, but the original was not replaced", OriginalStatus.Tone.WARNING), line)
+            assertEquals(OriginalStatus.Line("Compressed: the smaller copy passed every check, but the original was not replaced", OriginalStatus.Tone.WARNING), line)
         }
         // The encode's own words are kept, whatever they are.
         assertEquals(
-            "Outcome: Compressed (lossy mode), but replacing the original failed",
+            "Compressed in a lossy mode: some quality was traded for size, but replacing the original failed",
             OutcomeLine.of(item(BatchItemStatus.SavedCopy, replacementOutcome = ReplacementOutcome.AT_RISK_RECOVERY_RETAINED,
                 terminal = BatchTerminalResult.LOSSY_SMALLER))?.text
         )
         // A failed encode is its own outcome, as before, and a row without a result has no line.
         assertEquals(
-            OriginalStatus.Line("Outcome: Verification failed — original kept", OriginalStatus.Tone.WARNING),
+            OriginalStatus.Line("Verification failed: original kept", OriginalStatus.Tone.WARNING),
             OutcomeLine.of(item(BatchItemStatus.Failed, terminal = BatchTerminalResult.OUTPUT_VALIDATION_FAILED))
         )
         assertEquals(
-            OriginalStatus.Line("Outcome: Original kept — no verified smaller output", OriginalStatus.Tone.DONE),
+            OriginalStatus.Line("Original kept: a re-encode would not be smaller", OriginalStatus.Tone.DONE),
             OutcomeLine.of(item(BatchItemStatus.Done, terminal = BatchTerminalResult.ALREADY_HIGHLY_OPTIMIZED))
         )
         assertEquals(null, OutcomeLine.of(item()))
+    }
+
+    @Test
+    fun theOutcomeLineNeverRepeatsTheBadgeAboveIt() {
+        assertEquals(null, OutcomeLine.of(item(BatchItemStatus.Failed, terminal = BatchTerminalResult.FAILED)))
+        assertEquals(null, OutcomeLine.of(item(BatchItemStatus.Cancelled, terminal = BatchTerminalResult.CANCELLED)))
+        for (row in everyFinishedRow()) assertFalse(OutcomeLine.of(row)?.text == StatusLabel.of(row))
     }
 
     /** Every state a finished row can be in, for the rules that must hold in all of them. */
@@ -202,7 +211,6 @@ class ItemPresentationTest {
         assertFalse(viewModel.contains("by real compression.\""))
         val screen = root.walkTopDown().single { it.name == "BatchMainActivity.kt" }.readText()
         assertEquals(1, Regex("""OutcomeLine\.of\(""").findAll(screen).count())
-        assertFalse(screen.contains("\"Outcome: "))
     }
 
     @Test
@@ -296,11 +304,122 @@ class ItemPresentationTest {
     @Test
     fun theFinishLineCallsAReductionAReductionNotSavedSpace() {
         // The v1.6.311 batch: 58 rows, 13 smaller outputs, every one a copy beside its original.
-        val text = BatchEndNotice.finished(doneCount = 58, realCompressions = 13, reductionBytes = 673_227_786L)
-        assertEquals("Finished 58 outputs. Real compressions: 13. Accepted size reduction (real compression): 642.0 MiB.", text)
+        val smaller = item(BatchItemStatus.Done, outputSize = 60_000_000L, outputPath = "/cache/out.mp4", terminal = BatchTerminalResult.TRANSCODED_SMALLER)
+        val atLimit = item(BatchItemStatus.Skipped, terminal = BatchTerminalResult.SKIPPED_WOULD_DEGRADE)
+        val text = BatchEndNotice.finished(List(13) { smaller } + List(45) { atLimit })
+        assertEquals("Finished 58 videos: 13 compressed, 45 at quality limit. The compressed ones are 495.9 MiB smaller than their originals.", text)
         assertFalse(text, text.contains("Saved", ignoreCase = true))
-        assertTrue(text, text.contains(AcceptedReduction.LABEL))
-        assertEquals("Finished 1 output. Real compressions: 0. Accepted size reduction (real compression): 0 MiB.", BatchEndNotice.finished(1, 0, 0L))
+        assertEquals("Finished 1 video: 1 compressed. The compressed one is 38.1 MiB smaller than its original.", BatchEndNotice.finished(listOf(smaller)))
+        // Nothing smaller is said to be so, not as a reduction of 0 MiB.
+        assertEquals("Finished 1 video: 1 at quality limit. No video was made smaller.", BatchEndNotice.finished(listOf(atLimit)))
+    }
+
+    /** The Dec 8 2026 recording: "810.2 MiB → 810.2 MiB, size similar" on a video whose finished copy had been thrown away. */
+    @Test
+    fun aKeptOriginalHasNoBeforeAndAfter() {
+        for (terminal in BatchTerminalResult.entries.filter { !it.countsAsRealCompression }) {
+            assertEquals(terminal.name, null, SizeText.beforeAfter(item(BatchItemStatus.Done, outputSize = 100_000_000L, terminal = terminal)))
+        }
+        val compressed = item(BatchItemStatus.Done, outputSize = 60_000_000L, outputPath = "/cache/out.mp4", terminal = BatchTerminalResult.TRANSCODED_SMALLER)
+        assertEquals("95.4 MiB → 57.2 MiB, 40% smaller", SizeText.beforeAfter(compressed))
+        // A repackaged copy is a file of its own, and is not called a compression.
+        val remux = item(BatchItemStatus.Done, outputSize = 99_900_000L, outputPath = "/cache/out.mp4", terminal = BatchTerminalResult.EXPLICIT_REMUX)
+        assertEquals("95.4 MiB → 95.3 MiB, 0.1% smaller (not a compression)", SizeText.beforeAfter(remux))
+        assertEquals(
+            "A finished copy of 57.2 MiB (40% smaller) was discarded: its audio did not match the original's.",
+            SizeText.discardedCopy(100_000_000L, 60_000_000L, "its audio did not match the original's")
+        )
+        assertEquals("The re-encode could not be used: the encoder stopped.", SizeText.discardedCopy(100_000_000L, null, "the encoder stopped"))
+    }
+
+    /** "Writing 634.4 MiB (temporary) • est 619.9 MiB": the file being written ran past its estimate and read like a fault. */
+    @Test
+    fun whileAVideoIsWorkedOnOnlySizesThatMeanSomethingAreShown() {
+        val active = item(BatchItemStatus.Compressing)
+        assertEquals("No size estimate yet", SizeText.active(active))
+        assertEquals("About 57.2 MiB expected", SizeText.active(active.copy(targetOutputSize = 60_000_000L, estimateIsProvisional = false)))
+        assertEquals("About 57.2 MiB expected (before measuring)", SizeText.active(active.copy(targetOutputSize = 60_000_000L, estimateIsProvisional = true)))
+        val written = active.copy(targetOutputSize = 60_000_000L, currentOutputSize = 61_400_000L)
+        assertFalse(SizeText.active(written), SizeText.active(written).contains("58.6"))
+        assertEquals(
+            "Finished copy: 58.6 MiB, 38% smaller; not accepted yet",
+            SizeText.active(written.copy(candidateOutputSize = 61_400_000L))
+        )
+        assertEquals("Finished copy: 95.4 MiB, the same size; not accepted yet", SizeText.active(active.copy(candidateOutputSize = 100_000_000L)))
+        assertEquals("Finished copy: 95.5 MiB, 0.1% larger; not accepted yet", SizeText.active(active.copy(candidateOutputSize = 100_100_000L)))
+    }
+
+    @Test
+    fun metadataIsMentionedOnlyWhenTheSourceHasSome() {
+        assertEquals(null, MetadataLine.of(VideoMetadataSnapshot()))
+        assertEquals("Source metadata: modified date", MetadataLine.of(VideoMetadataSnapshot(dateModifiedSeconds = 1L)))
+        assertEquals("Source metadata: location", MetadataLine.of(VideoMetadataSnapshot(latitude = 1.0, longitude = 2.0)))
+        assertEquals("Source metadata: source date and location", MetadataLine.of(VideoMetadataSnapshot(dateTakenMs = 1L, latitude = 1.0, longitude = 2.0)))
+        // The batch as a whole: "Source dates found: 0" and "locations: 0" said nothing about 108 downloads.
+        val none = item()
+        val dated = none.copy(metadataSnapshot = VideoMetadataSnapshot(dateTakenMs = 1L))
+        assertEquals(null, MetadataLine.found(listOf(none, none)))
+        assertEquals(
+            "Of 3 source files, 1 has a date and 0 have a location. New files follow your metadata privacy setting.",
+            MetadataLine.found(listOf(none, dated, none))
+        )
+    }
+
+    @Test
+    fun theOriginalsOwnLineDoesNotRoundItsFrameRateAway() {
+        fun line(fps: Float) = SizeText.original(item().copy(originalFps = fps))
+        assertEquals("Original: 1920x1080 • 30 fps • 95.4 MiB", line(30f))
+        assertEquals("Original: 1920x1080 • 29.97 fps • 95.4 MiB", line(29.97f))
+        assertEquals("Original: 1920x1080 • 59.94 fps • 95.4 MiB", line(59.94006f))
+        assertEquals("Original: 1920x1080 • 120 fps • 95.4 MiB", line(120f))
+        // A container without a readable rate: nothing is made up for it.
+        for (unknown in listOf(0f, Float.NaN)) assertEquals("Original: 1920x1080 • 95.4 MiB", line(unknown))
+        assertEquals("Original: 1920x1080 • 30 fps • 512.0 KiB", SizeText.original(item().copy(originalSize = 524_288L)))
+    }
+
+    /** The settings card is folded once there are results, and this line stands in for it. */
+    @Test
+    fun aFoldedSettingsCardStillSaysWhatWouldBeDoneToTheVideos() {
+        val state = BatchCompressorUiState(deviceProfile = "test")
+        val lossless = SettingsLine.of(state)
+        assertTrue(lossless, lossless.startsWith("Perceptually Lossless • codec Auto • preserve all metadata"))
+        assertTrue(lossless, lossless.endsWith("originals are kept"))
+        // What costs quality, frames or the original itself is never left out.
+        val risky = SettingsLine.of(state.copy(
+            qualityPreset = BatchQualityPreset.HIGH.label, frameRateOption = BatchFrameRateOption.FPS30.label, replaceOriginals = true
+        ))
+        for (said in listOf("(lossy)", "frame rate 30 fps", "originals are replaced")) assertTrue(risky, risky.contains(said))
+        assertTrue(SettingsLine.of(state.copy(exhaustivePerceptualLossless = false)).contains("fast search"))
+        // A setting that cannot be changed says why.
+        assertTrue(SettingsLine.of(state.copy(isCompressing = true)).endsWith("Fixed while the batch runs."))
+    }
+
+    @Test
+    fun nothingThatDeletesFinishedCopiesDoesItUnasked() {
+        val one = UnsavedCopiesText.of(1, UnsavedCopiesText.Action.CLEAR)
+        assertEquals("Save the finished copy first?", one.title)
+        assertEquals("1 finished copy is only inside the app, not in your gallery yet. Clearing the batch deletes it. Your originals are not affected.", one.body)
+        assertEquals("Delete the copy", one.proceed)
+        for (action in UnsavedCopiesText.Action.entries) {
+            val many = UnsavedCopiesText.of(3, action)
+            assertTrue(many.body, many.body.startsWith("3 finished copies are only inside the app") && many.body.contains(" deletes them."))
+            // The button that goes on is named for what is lost, not "OK".
+            assertEquals("Delete 3 copies", many.proceed)
+        }
+    }
+
+    @Test
+    fun theMainButtonSaysWhatItWillDoToTheVideosOnScreen() {
+        fun text(vararg items: BatchVideoItem, stopped: Boolean = false) = StartButtonText.of(
+            BatchCompressorUiState(deviceProfile = "test", items = items.toList(), stoppedRun = if (stopped) StoppedRun("b", BatchStopCause.USER) else null)
+        )
+        val known = BatchResume.alreadyCompressed(item())
+        val done = item(BatchItemStatus.Done, terminal = BatchTerminalResult.TRANSCODED_SMALLER)
+        assertEquals("Compress 1 video", text(item(), known))
+        assertEquals("Compress 2 videos", text(item(), item(), known))
+        assertEquals("Compress all 2 again", text(done, item()))
+        assertEquals("Start over with all 2", text(done, item(), stopped = true))
+        assertEquals("Nothing to compress", text(known))
     }
 
     @Test

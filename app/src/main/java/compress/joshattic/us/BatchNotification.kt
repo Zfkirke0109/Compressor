@@ -21,18 +21,19 @@ object BatchNotificationText {
     fun running(state: BatchCompressorUiState): BatchNotice {
         val work = state.items.filter { !it.isAlreadyCompressed }
         val done = work.count(ItemProgressModel::isTerminal)
-        val active = work.firstOrNull { it.status == BatchItemStatus.Compressing }
         return BatchNotice(
             title = "Video ${(done + 1).coerceAtMost(work.size)} of ${work.size}",
-            text = listOfNotNull(
-                active?.takeIf { state.pauseReason == null }?.let(ItemProgressModel::describe)
-                    ?: state.pauseReason ?: "Getting the next video ready",
-                smaller(work)?.let { "$it smaller so far" }
-            ).joinToString(" • "),
+            text = listOfNotNull(activity(state), smaller(work)?.let { "$it smaller so far" }).joinToString(" • "),
             done = done,
             total = work.size
         )
     }
+
+    /** What is happening now: the current video's phase, or why the batch is waiting. */
+    fun activity(state: BatchCompressorUiState): String =
+        state.pauseReason
+            ?: state.items.firstOrNull { it.status == BatchItemStatus.Compressing }?.let(ItemProgressModel::describe)
+            ?: "Getting the next video ready"
 
     /** Shown when a batch ends while the app is not on screen. */
     fun ended(items: List<BatchVideoItem>, stop: BatchStopCause?): BatchNotice {
@@ -53,9 +54,8 @@ object BatchNotificationText {
         }
     }
 
-    private fun smaller(items: List<BatchVideoItem>): String? = items
-        .mapNotNull { item -> item.terminalResult?.let { BatchTerminalAccounting.savedBytes(BatchTerminalAccountingEntry(it, item.originalSize, item.outputSize)) } }
-        .sum().takeIf { it > 0L }?.let(::formatFileSize)
+    private fun smaller(items: List<BatchVideoItem>): String? =
+        BatchTally.of(items).smallerBytes.takeIf { it > 0L }?.let(SizeText::bytes)
 }
 
 /** What the screen says about a run that ended before all its videos were done. */

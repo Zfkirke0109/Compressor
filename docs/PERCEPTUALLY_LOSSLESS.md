@@ -359,11 +359,22 @@ fails before producing a candidate now counts in the denominator. Stage events c
   Media3 has none), Finalizing output, Verifying output, Certifying pixels *k* of *n* windows,
   Saving. The encoder reaching 100 % is not the item finishing: b169's recorded row 110 read
   "Compressing … 100%" 16 s before certification decided it. The batch fraction counts finished
-  items only. While the muxer writes, the size shown is the live file, labelled temporary (it can
-  shrink when the file is closed); after that the closed file is a *candidate* until verification
-  and certification accept it; savings are computed from accepted outputs only. The estimate is
-  marked provisional until the probes have chosen a ratio, and afterwards it is the same number
-  the size gate predicted. Sizes are shown in binary units (MiB, GiB).
+  items only. While the muxer writes, only the expected size is shown: the file being written runs
+  past it and shrinks again when it is closed (Dec 8 recording). The closed file is a *candidate*
+  ("Finished copy … not accepted yet") until verification and certification accept it; savings are
+  computed from accepted outputs only. The estimate says "before measuring" until the probes have
+  chosen a ratio, and afterwards it is the same number the size gate predicted. Sizes are shown in
+  binary units (MiB, GiB).
+- **Every video that ended is counted once, under the words on its own row** (`BatchTerminalResult.badge`,
+  `BatchTally`): the header, the notification, the summary card and the closing message share one set
+  of totals. A kept original is not an output and has no before and after.
+- **What each badge claims.** *Compressed*: a smaller copy passed every check. *At quality limit*:
+  smaller copies of this file were measured and none passed. *Not smaller*: a re-encode at a measured
+  ratio was predicted, or came out, no smaller. *Not measured*: the original was kept and nothing says
+  how a smaller copy would have looked (HDR, above the scoring limit, no scorer, or a guess from the
+  kind of video). *Not verified*: a re-encode ran and could not be shown to be safe. *Kept (learned)*:
+  earlier videos like it failed. The row adds the scores: those of the accepted copy, or of the try
+  that came closest.
 - **A rejected candidate never carries a success verdict.** The job record's `verdict`,
   `verified` and `replacementSafe` are the *final* outcome (`FinalAcceptance`); the structural
   verifier's own verdict is kept as `structuralVerdict` / `structuralVerified`, and a discarded

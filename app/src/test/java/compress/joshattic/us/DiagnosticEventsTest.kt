@@ -49,25 +49,30 @@ class DiagnosticEventsTest {
     fun acceptedReductionIsNotCalledFreeSpaceWhileOriginalsRemain() {
         // Copy mode (the pilot): every accepted output sits beside its original.
         assertEquals(
-            "Not free space yet: 3 of 3 accepted outputs are copies beside the original",
+            "Not free space yet: 3 of 3 compressed files are copies beside their originals",
             AcceptedReduction.storageNote(3, 0, backupsKept = true)
         )
         assertEquals(
-            "Not free space yet: 1 of 1 accepted output is a copy beside the original",
+            "Not free space yet: 1 of 1 compressed file is a copy beside its original",
             AcceptedReduction.storageNote(1, 0, backupsKept = false)
         )
         // Replaced, but backed up first.
         assertEquals(
-            "Not free space yet: 1 of 3 accepted outputs are copies beside the original; backups of 2 replaced originals are kept",
+            "Not free space yet: 1 of 3 compressed files is a copy beside its original; backups of 2 replaced originals are kept",
             AcceptedReduction.storageNote(3, 2, backupsKept = true)
         )
         // Replaced without backups: the reduction is freed space; nothing to qualify.
         assertEquals(null, AcceptedReduction.storageNote(2, 2, backupsKept = false))
         assertEquals(null, AcceptedReduction.storageNote(0, 0, backupsKept = true))
-        val summary = BatchMetricsSummary(1_000L, 0L, 2, 1, 1, 0, 0, 0, 5_000_000L)
-        assertFalse(summary.summaryLines.any { it.startsWith("Saved") })
-        assertEquals(true, summary.summaryLines.any { it.startsWith(AcceptedReduction.LABEL) })
-        assertEquals(true, summary.summaryLines.any { it.startsWith("Not free space yet") })
+        val tally = BatchTally(
+            videos = 2, done = 2, compressed = 1, compressedFromBytes = 20_971_520L, compressedToBytes = 15_728_640L, kept = 1,
+            failed = 0, outcomes = listOf(BatchTally.Outcome("Compressed", 1), BatchTally.Outcome("Not smaller", 1))
+        )
+        val lines = BatchMetricsSummary(1_000L, 0L, tally).summaryLines
+        assertEquals("Compressed video: 20.0 MiB → 15.0 MiB, 5.0 MiB (25%) smaller", lines[1])
+        assertFalse(lines.any { it.contains("saved", ignoreCase = true) || it.contains("freed", ignoreCase = true) })
+        assertEquals(true, lines.any { it.startsWith("Not free space yet") })
+        assertEquals(null, AcceptedReduction.sizeLine(tally.copy(compressed = 0, compressedFromBytes = 0L, compressedToBytes = 0L)))
     }
 
     @Test

@@ -58,6 +58,7 @@ object HighQualityRetryPolicy {
     fun terminalIsRetryCandidate(terminal: BatchTerminalResult?): Boolean = when (terminal) {
         BatchTerminalResult.TRANSCODED_NOT_MEANINGFULLY_SMALLER,
         BatchTerminalResult.ALREADY_HIGHLY_OPTIMIZED,
+        BatchTerminalResult.KEPT_NOT_MEASURED,
         BatchTerminalResult.REMUX_PREFERRED_BY_EVIDENCE,
         BatchTerminalResult.UNEXPECTED_REMUX -> true
         else -> false

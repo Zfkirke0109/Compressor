@@ -49,7 +49,8 @@ class BatchResumeTest {
             done(BatchTerminalResult.TRANSCODED_SMALLER, path = out).copy(message = "HEVC", outputMode = "Perceptually Lossless"),
             done(BatchTerminalResult.TRANSCODED_SMALLER, BatchItemStatus.Replaced, out).copy(replacementOutcome = "replaced"),
             done(BatchTerminalResult.LOSSY_SMALLER, BatchItemStatus.SavedCopy, out).copy(copySaved = true),
-            done(BatchTerminalResult.SKIPPED_WOULD_DEGRADE, BatchItemStatus.Skipped).copy(message = "Kept"),
+            done(BatchTerminalResult.SKIPPED_WOULD_DEGRADE, BatchItemStatus.Skipped).copy(message = "Kept", measuredQuality = "Closest try: 94.1"),
+            done(BatchTerminalResult.KEPT_NOT_MEASURED),
             done(BatchTerminalResult.FAILED, BatchItemStatus.Failed),
             BatchResume.alreadyCompressed(item())
         )
@@ -57,7 +58,7 @@ class BatchResumeTest {
             val after = row(journaled(before))
             fun facts(r: BatchVideoItem) = listOf(
                 r.status, r.terminalResult, r.outputPath, r.outputSize, r.outputMode, r.message, r.replacementOutcome,
-                r.copySaved, r.galleryCopySaved, r.originalSize, r.isAlreadyCompressed
+                r.copySaved, r.galleryCopySaved, r.originalSize, r.isAlreadyCompressed, r.measuredQuality
             )
             assertEquals(facts(before), facts(after))
             assertEquals(StatusLabel.of(before), StatusLabel.of(after))

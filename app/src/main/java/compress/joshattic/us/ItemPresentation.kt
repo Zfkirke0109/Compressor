@@ -108,7 +108,7 @@ object StatusLabel {
             BatchItemStatus.SavedCopy -> return if (item.copySaved == true) "Copy saved" else NOT_REPLACED
             else -> Unit
         }
-        item.terminalResult?.let { return terminal(it) }
+        item.terminalResult?.let { return it.badge }
         return when {
             item.status == BatchItemStatus.Skipped || item.isAlreadyCompressed -> "Skipped"
             item.status == BatchItemStatus.Compressing ->
@@ -116,7 +116,7 @@ object StatusLabel {
                     ?: item.phase.label
             item.status == BatchItemStatus.Done -> "Copy ready"
             item.status == BatchItemStatus.Failed -> "Failed"
-            item.status == BatchItemStatus.Cancelled -> "Cancelled"
+            item.status == BatchItemStatus.Cancelled -> BatchTerminalResult.CANCELLED.badge
             else -> "Ready"
         }
     }
@@ -134,43 +134,159 @@ object StatusLabel {
 
     /** A replacement was asked for and not made, and the output was not saved as a copy in its place. */
     fun isNotReplacedAndNotSaved(item: BatchVideoItem): Boolean = item.status == BatchItemStatus.SavedCopy && item.copySaved != true
-
-    private fun terminal(result: BatchTerminalResult): String = when (result) {
-        BatchTerminalResult.TRANSCODED_SMALLER,
-        BatchTerminalResult.LOSSY_SMALLER -> "Compressed"
-        BatchTerminalResult.TRANSCODED_NOT_MEANINGFULLY_SMALLER -> "No size win"
-        BatchTerminalResult.ALREADY_HIGHLY_OPTIMIZED -> "Already efficient"
-        BatchTerminalResult.REMUX_PREFERRED_BY_EVIDENCE -> "Kept (measured)"
-        BatchTerminalResult.EXPLICIT_REMUX -> "Remuxed"
-        BatchTerminalResult.UNEXPECTED_REMUX -> "Original kept"
-        BatchTerminalResult.SKIPPED_ALREADY_COMPRESSED -> "Skipped"
-        BatchTerminalResult.SKIPPED_WOULD_DEGRADE -> "Skipped (quality)"
-        BatchTerminalResult.CANCELLED -> "Cancelled"
-        BatchTerminalResult.OUTPUT_VALIDATION_FAILED,
-        BatchTerminalResult.ENCODER_FAILURE,
-        BatchTerminalResult.UNSUPPORTED_CONTAINER,
-        BatchTerminalResult.FAILED -> "Failed"
-    }
 }
 
 /**
  * The result block's first line. A row's terminal result is the encode's, and it is settled before a
- * replacement runs: on its own it read "Outcome: Compressed", in the colour of a success, under a
- * badge that said the original was at risk. When a replacement was asked for and did not happen the
- * line says so, and it is drawn as a success only on a row whose badge is not an alarm.
+ * replacement runs: on its own it read "Compressed", in the colour of a success, under a badge that
+ * said the original was at risk. When a replacement was asked for and did not happen the line says
+ * so, and it is drawn as a success only on a row whose badge is not an alarm. Null for a row without
+ * a result, and where the line would only repeat the badge ("Failed").
  */
 object OutcomeLine {
 
     fun of(item: BatchVideoItem): OriginalStatus.Line? {
         val terminal = item.terminalResult ?: return null
-        val encode = "Outcome: ${terminal.label}"
         val text = when {
-            terminal.isFailure -> encode
-            StatusLabel.isAtRisk(item) -> "$encode, but replacing the original failed"
-            StatusLabel.isNotReplacedAndNotSaved(item) -> "$encode, but the original was not replaced"
-            else -> encode
+            terminal.isFailure -> terminal.label
+            StatusLabel.isAtRisk(item) -> "${terminal.label}, but replacing the original failed"
+            StatusLabel.isNotReplacedAndNotSaved(item) -> "${terminal.label}, but the original was not replaced"
+            else -> terminal.label
         }
+        if (text == StatusLabel.of(item)) return null
         return OriginalStatus.Line(text, if (StatusLabel.isAlarming(item)) OriginalStatus.Tone.WARNING else OriginalStatus.Tone.DONE)
+    }
+}
+
+/**
+ * A row's sizes. While a video is worked on: the size expected, and the finished copy's once there
+ * is one. The file being written is not shown: the muxer reserves room ahead and gives it back when it
+ * closes the file, so its length ran past the estimate and then dropped (Dec 8 2026 recording).
+ */
+object SizeText {
+
+    /** "Original: 1920x1080 • 29.97 fps • 95.4 MiB". The rate was cut to a whole number, so 29.97 read "29fps". */
+    fun original(item: BatchVideoItem): String {
+        val fps = item.originalFps
+        val rate = if (!fps.isFinite() || fps <= 0f) null else {
+            val text = String.format(Locale.US, "%.2f", fps)
+            "${if (text.contains('.')) text.trimEnd('0').trimEnd('.') else text} fps"
+        }
+        return "Original: " + listOfNotNull("${item.originalWidth}x${item.originalHeight}", rate, bytes(item.originalSize)).joinToString(" • ")
+    }
+
+    fun active(item: BatchVideoItem): String {
+        val copy = item.candidateOutputSize
+        if (copy > 0L) return "Finished copy: ${bytes(copy)}, ${difference(item.originalSize, copy)}; not accepted yet"
+        if (item.targetOutputSize <= 0L) return "No size estimate yet"
+        return "About ${bytes(item.targetOutputSize)} expected" + if (item.estimateIsProvisional) " (before measuring)" else ""
+    }
+
+    /** Null for a video that has no new file: an original beside itself is not a before and an after. */
+    fun beforeAfter(item: BatchVideoItem): String? {
+        if (item.outputSize <= 0L || !BatchTally.hasNewFile(item)) return null
+        val change = difference(item.originalSize, item.outputSize)
+        // A size reduction is not freed space: the original may still sit beside this output.
+        val note = if (item.terminalResult?.countsAsRealCompression == true) "" else " (not a compression)"
+        return "${bytes(item.originalSize)} → ${bytes(item.outputSize)}, $change$note"
+    }
+
+    /** What became of a re-encode that was finished, or not, and then not used. */
+    fun discardedCopy(sourceBytes: Long, copyBytes: Long?, reason: String): String =
+        if (copyBytes != null && copyBytes > 0L) {
+            "A finished copy of ${bytes(copyBytes)} (${difference(sourceBytes, copyBytes)}) was discarded: $reason."
+        } else {
+            "The re-encode could not be used: $reason."
+        }
+
+    /** A size as the batch screen shows it, on a row and in the totals. Some clips are a few hundred KiB. */
+    fun bytes(bytes: Long): String {
+        val safe = bytes.coerceAtLeast(0L)
+        val kib = 1024.0
+        return when {
+            safe >= kib * kib * kib -> String.format(Locale.US, "%.2f GiB", safe / (kib * kib * kib))
+            safe >= kib * kib -> String.format(Locale.US, "%.1f MiB", safe / (kib * kib))
+            safe >= kib -> String.format(Locale.US, "%.1f KiB", safe / kib)
+            else -> "$safe B"
+        }
+    }
+
+    private fun difference(from: Long, to: Long): String =
+        if (from <= 0L || from == to) "the same size"
+        else "${percent(kotlin.math.abs(to - from), from)} ${if (to < from) "smaller" else "larger"}"
+
+    /** Rounded down, so a saving is never overstated; to a tenth below 10 %. */
+    fun percent(part: Long, whole: Long): String {
+        val tenths = part * 1000L / whole
+        return if (tenths >= 100L) "${tenths / 10}%" else String.format(Locale.US, "%.1f%%", tenths / 10.0)
+    }
+}
+
+/** What the source file says about itself; null when it says nothing, which is most downloaded videos. */
+object MetadataLine {
+    /** For the batch as a whole; null when no selected video says when or where it was recorded. */
+    fun found(items: List<BatchVideoItem>): String? {
+        val dates = items.count { it.metadataSnapshot.hasDate }
+        val locations = items.count { it.metadataSnapshot.hasLocation }
+        if (dates == 0 && locations == 0) return null
+        return "Of ${items.size} source file${if (items.size == 1) "" else "s"}, $dates ${if (dates == 1) "has" else "have"} a date and " +
+            "$locations ${if (locations == 1) "has" else "have"} a location. New files follow your metadata privacy setting."
+    }
+
+    fun of(snapshot: VideoMetadataSnapshot): String? = listOfNotNull(
+        snapshot.dateDiagnosticLabel.takeIf { snapshot.hasDate },
+        "location".takeIf { snapshot.hasLocation }
+    ).takeIf { it.isNotEmpty() }?.joinToString(" and ", prefix = "Source metadata: ")
+}
+
+/** The batch's settings in one line, for when the card that changes them is folded. */
+object SettingsLine {
+    const val LOCKED = "These settings are fixed while a batch runs. They can be changed when it ends or is stopped."
+
+    fun of(state: BatchCompressorUiState): String = listOfNotNull(
+        RecommendationPreview.qualityName(state.qualityPreset),
+        "fast search".takeIf { state.qualityPreset == BatchQualityPreset.ORIGINAL.label && !state.exhaustivePerceptualLossless },
+        "codec ${state.codecOption}",
+        // Only the lossy presets may cap it; in the others the choice is locked to the source's own.
+        "frame rate ${state.frameRateOption}".takeIf { state.frameRateOption != BatchFrameRateOption.ORIGINAL.label },
+        state.metadataPrivacyMode.replaceFirstChar { it.lowercase() },
+        "${state.thermalMode.lowercase()} cooling, ${state.cooldownSeconds} s between videos",
+        if (state.replaceOriginals) "originals are replaced" else "originals are kept"
+    ).joinToString(" • ") + if (state.isCompressing) ". Fixed while the batch runs." else ""
+}
+
+/** The main button, named for what it does to the videos on screen as they stand. */
+object StartButtonText {
+    fun of(state: BatchCompressorUiState): String {
+        val count = state.compressibleCount
+        return when {
+            count == 0 -> "Nothing to compress"
+            state.stoppedRun != null -> "Start over with all $count"
+            state.items.any { !it.isAlreadyCompressed && it.terminalResult != null } -> "Compress all $count again"
+            else -> "Compress $count video${if (count == 1) "" else "s"}"
+        }
+    }
+}
+
+/** Asking before copies that exist only inside the app are lost with the list that shows them. */
+data class UnsavedCopiesText(val title: String, val body: String, val proceed: String) {
+    enum class Action { START_OVER, CLEAR, SELECT_OTHERS }
+
+    companion object {
+        fun of(count: Int, action: Action): UnsavedCopiesText {
+            val copies = if (count == 1) "1 finished copy is" else "$count finished copies are"
+            val them = if (count == 1) "it" else "them"
+            val what = when (action) {
+                Action.START_OVER -> "Starting over makes every video again and deletes"
+                Action.CLEAR -> "Clearing the batch deletes"
+                Action.SELECT_OTHERS -> "Opening other videos deletes"
+            }
+            return UnsavedCopiesText(
+                title = if (count == 1) "Save the finished copy first?" else "Save the $count finished copies first?",
+                body = "$copies only inside the app, not in your gallery yet. $what $them. Your originals are not affected.",
+                proceed = if (count == 1) "Delete the copy" else "Delete $count copies"
+            )
+        }
     }
 }
 
@@ -183,10 +299,16 @@ object OutcomeLine {
  */
 object BatchEndNotice {
 
-    /** The total is named as the summary card names it: a size reduction, not space saved ([AcceptedReduction]). */
-    fun finished(doneCount: Int, realCompressions: Int, reductionBytes: Long): String =
-        "Finished $doneCount output${if (doneCount == 1) "" else "s"}. Real compressions: $realCompressions. " +
-            "${AcceptedReduction.LABEL}: ${formatFileSize(reductionBytes)}."
+    /** Every video under the words its row shows. The total is a size reduction, not space saved ([AcceptedReduction]). */
+    fun finished(items: List<BatchVideoItem>): String {
+        val tally = BatchTally.of(items)
+        val total = when {
+            tally.compressed == 0 -> " No video was made smaller."
+            tally.compressed == 1 -> " The compressed one is ${SizeText.bytes(tally.smallerBytes)} smaller than its original."
+            else -> " The compressed ones are ${SizeText.bytes(tally.smallerBytes)} smaller than their originals."
+        }
+        return "Finished ${items.size} video${if (items.size == 1) "" else "s"}: ${tally.breakdown}.$total"
+    }
 
     fun warning(items: List<BatchVideoItem>): String? {
         val (atRisk, others) = items.partition(StatusLabel::isAtRisk)

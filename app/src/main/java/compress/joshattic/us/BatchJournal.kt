@@ -41,7 +41,8 @@ data class JournaledResult(
     val message: String? = null,
     val replacementOutcome: String? = null,
     val copySaved: Boolean? = null,
-    val galleryCopySaved: Boolean = false
+    val galleryCopySaved: Boolean = false,
+    val measuredQuality: String? = null
 ) {
     /** An output that exists only inside the app: clearing or losing this row loses it. */
     val isUnsavedCopy: Boolean
@@ -119,7 +120,7 @@ internal object BatchJournalFormat {
     private fun result(kind: String, index: Int, r: JournaledResult) = line(
         kind, "i" to index, "status" to r.status.name, "terminal" to r.terminal?.name, "out" to r.outputBytes,
         "path" to r.outputPath, "mode" to r.outputMode, "message" to r.message, "replacement" to r.replacementOutcome,
-        "copySaved" to r.copySaved, "inGallery" to r.galleryCopySaved.takeIf { it }
+        "copySaved" to r.copySaved, "inGallery" to r.galleryCopySaved.takeIf { it }, "quality" to r.measuredQuality
     )
 
     private fun line(kind: String, vararg fields: Pair<String, Any?>): String = buildString {
@@ -160,7 +161,8 @@ internal object BatchJournalFormat {
             message = record["message"],
             replacementOutcome = record["replacement"],
             copySaved = record["copySaved"]?.toBooleanStrictOrNull(),
-            galleryCopySaved = record["inGallery"] == "true"
+            galleryCopySaved = record["inGallery"] == "true",
+            measuredQuality = record["quality"]
         )
     }
 

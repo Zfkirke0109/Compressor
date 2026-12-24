@@ -31,7 +31,8 @@ class BatchJournalTest {
 
     private val compressed = JournaledResult(
         BatchItemStatus.Done, BatchTerminalResult.TRANSCODED_SMALLER, outputBytes = 600_000L,
-        outputPath = "/data/cache/a_Compressed.mp4", outputMode = "Perceptually Lossless", message = "HEVC • copy ready"
+        outputPath = "/data/cache/a_Compressed.mp4", outputMode = "Perceptually Lossless", message = "HEVC • copy ready",
+        measuredQuality = "VMAF 96.8 on average, over 3 samples"
     )
     private val kept = JournaledResult(
         BatchItemStatus.Skipped, BatchTerminalResult.SKIPPED_WOULD_DEGRADE,

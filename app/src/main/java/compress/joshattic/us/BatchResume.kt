@@ -68,7 +68,8 @@ internal object BatchResume {
             message = item.message,
             replacementOutcome = item.replacementOutcome,
             copySaved = item.copySaved,
-            galleryCopySaved = item.galleryCopySaved
+            galleryCopySaved = item.galleryCopySaved,
+            measuredQuality = item.measuredQuality
         )
 
     fun journaled(batchId: String, settings: Map<String, String>, items: List<BatchVideoItem>, stop: BatchStopCause?): JournaledRun =
@@ -204,7 +205,8 @@ internal object BatchResume {
             message = result.message,
             replacementOutcome = result.replacementOutcome,
             copySaved = result.copySaved,
-            galleryCopySaved = result.galleryCopySaved
+            galleryCopySaved = result.galleryCopySaved,
+            measuredQuality = result.measuredQuality
         )
     }
 

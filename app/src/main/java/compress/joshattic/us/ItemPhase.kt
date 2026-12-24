@@ -64,6 +64,7 @@ object ItemProgressModel {
             targetOutputSize = provisionalEstimateBytes,
             estimateIsProvisional = true,
             message = null,
+            measuredQuality = null,
             detail = null,
             attemptContext = null,
             replacementOutcome = null,

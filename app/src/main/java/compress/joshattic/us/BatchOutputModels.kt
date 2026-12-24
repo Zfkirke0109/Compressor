@@ -293,47 +293,58 @@ data class BatchItemMetrics(
         get() = "$operationLabel: ${String.format(Locale.US, "%.1fs", elapsedSeconds)} • $speedLabel • $savingsPerMinuteLabel • thermal $thermalStart -> $thermalEnd • battery $batterySummary"
 }
 
+/** What a run that ended leaves on the screen: how its videos ended ([BatchTally]) and how long it took. */
 data class BatchMetricsSummary(
     val totalElapsedMs: Long,
     val totalCooldownMs: Long,
-    val processedCount: Int,
-    val realCompressionCount: Int,
-    val nonCompressionCount: Int,
-    val failedCount: Int,
-    val skippedCount: Int,
-    val cancelledCount: Int,
-    val totalSavedBytes: Long,
+    val tally: BatchTally,
     // Real compressions whose original was actually replaced, and whether a backup was kept.
     val originalsReplacedCount: Int = 0,
     val backupsKept: Boolean = false
 ) {
     val summaryLines: List<String>
-        get() = listOfNotNull(
-            "Elapsed: ${String.format(Locale.US, "%.1f min", totalElapsedMs.coerceAtLeast(0L) / 60000.0)}",
-            "Cooldown used: ${totalCooldownMs / 1000}s",
-            "${AcceptedReduction.LABEL}: ${formatFileSize(totalSavedBytes.coerceAtLeast(0L))}",
-            AcceptedReduction.storageNote(realCompressionCount, originalsReplacedCount, backupsKept),
-            "Processed: $processedCount • Real compressions: $realCompressionCount",
-            "Remuxed/kept/no size win: $nonCompressionCount",
-            "Failed: $failedCount • Skipped: $skippedCount • Cancelled: $cancelledCount"
+        get() = results("Results", tally, originalsReplacedCount, backupsKept) +
+            "Elapsed: ${String.format(Locale.US, "%.1f min", totalElapsedMs.coerceAtLeast(0L) / 60000.0)} • Cooldown used: ${totalCooldownMs / 1000}s"
+
+    companion object {
+        /** The same lines for rows that no finished run stands behind: one still running, or one brought back. */
+        fun linesSoFar(state: BatchCompressorUiState): List<String> = results(
+            if (state.isCompressing) "So far" else "Results",
+            BatchTally.of(state.items), state.originalsReplacedCount, state.backupBeforeReplace
         )
+
+        private fun results(heading: String, tally: BatchTally, replaced: Int, backupsKept: Boolean): List<String> = listOfNotNull(
+            "$heading: ${tally.breakdown}".takeIf { tally.outcomes.isNotEmpty() },
+            AcceptedReduction.sizeLine(tally),
+            AcceptedReduction.storageNote(tally.compressed, replaced, backupsKept)
+        )
+    }
 }
 
 /**
  * What the batch total means. It is the size reduction of accepted real compressions (source
  * minus kept output), not storage freed: an output saved beside its original, or an original
  * replaced after a backup copy, frees nothing. The pilot runs with replacement off, where
- * "Saved by real compression" (the previous label) read as space that was never reclaimed.
+ * "Saved by real compression" (the first label) read as space that was never reclaimed.
  */
 object AcceptedReduction {
-    const val LABEL = "Accepted size reduction (real compression)"
+
+    /** "Compressed videos: 960.1 MiB → 727.8 MiB, 232.3 MiB (24%) smaller"; null when nothing was made smaller. */
+    fun sizeLine(tally: BatchTally): String? {
+        if (tally.compressed == 0 || tally.compressedFromBytes <= 0L) return null
+        val from = tally.compressedFromBytes
+        return "Compressed video${if (tally.compressed == 1) "" else "s"}: ${SizeText.bytes(from)} → ${SizeText.bytes(tally.compressedToBytes)}, " +
+            "${SizeText.bytes(tally.smallerBytes)} (${SizeText.percent(tally.smallerBytes, from)}) smaller"
+    }
 
     fun storageNote(realCompressions: Int, originalsReplaced: Int, backupsKept: Boolean): String? {
         if (realCompressions <= 0) return null
         val replaced = originalsReplaced.coerceIn(0, realCompressions)
         val parts = buildList {
             val copies = realCompressions - replaced
-            if (copies > 0) add("$copies of $realCompressions accepted output${if (realCompressions == 1) " is a copy" else "s are copies"} beside the original")
+            if (copies > 0) {
+                add("$copies of $realCompressions compressed file${if (realCompressions == 1) "" else "s"} ${if (copies == 1) "is a copy beside its original" else "are copies beside their originals"}")
+            }
             if (replaced > 0 && backupsKept) {
                 add(if (replaced == 1) "a backup of the replaced original is kept" else "backups of $replaced replaced originals are kept")
             }

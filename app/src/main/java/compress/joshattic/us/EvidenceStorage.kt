@@ -38,6 +38,15 @@ internal object EvidenceStorage {
     /** What the Diagnostics card shows. */
     data class Usage(val clipBytes: Long = 0, val frameBytes: Long = 0, val recordBytes: Long = 0, val runs: Int = 0) {
         val totalBytes: Long get() = clipBytes + frameBytes + recordBytes
+
+        /** In words, which also say why the button that deletes clips and traces has nothing to do. */
+        fun describe(): String {
+            if (totalBytes == 0L) return "Nothing is stored yet."
+            fun size(bytes: Long) = DiagnosticsExportPlan.describeSize(bytes)
+            val evidence = if (clipBytes + frameBytes == 0L) "No clips or frame traces are stored, so there is nothing to delete"
+            else "${size(frameBytes)} of frame traces and ${size(clipBytes)} of video clips can be deleted"
+            return "${size(totalBytes)} in $runs run${if (runs == 1) "" else "s"}, of which ${size(recordBytes)} is run history. $evidence."
+        }
     }
 
     data class Freed(val bytes: Long, val atMs: Long)

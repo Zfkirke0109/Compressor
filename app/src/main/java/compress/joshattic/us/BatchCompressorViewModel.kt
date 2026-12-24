@@ -158,6 +158,8 @@ data class BatchVideoItem(
     val metrics: BatchItemMetrics? = null,
     val terminalResult: BatchTerminalResult? = null,
     val message: String? = null,
+    // The scores behind the outcome, in words (MeasuredQuality); null when nothing was measured.
+    val measuredQuality: String? = null,
     // Pipeline phase of the current attempt (ItemPhase). Separate from [status] (how the item
     // ended) and from [progress] (item completion: 1 only once terminal).
     val attempt: AttemptToken? = null,
@@ -186,10 +188,6 @@ data class BatchVideoItem(
     // Times the process died while this video was being worked on (BatchResume.MAX_INTERRUPTIONS).
     val interruptions: Int = 0
 ) {
-    val displaySize: String get() = formatFileSize(originalSize)
-    val outputDisplaySize: String get() = formatFileSize(outputSize)
-    val currentOutputDisplaySize: String get() = formatFileSize(currentOutputSize)
-    val targetOutputDisplaySize: String get() = formatFileSize(targetOutputSize)
     val progressPercent: Int get() = (progress.coerceIn(0f, 1f) * 100f).toInt()
 
     internal fun outputName(quality: BatchQualityPreset? = null): String {
@@ -242,7 +240,9 @@ data class BatchCompressorUiState(
     // dismissed, or replaced by another. Null while a batch runs.
     val stoppedRun: StoppedRun? = null,
     // Why a running batch is waiting between videos. Names no file: the notification shows it.
-    val pauseReason: String? = null
+    val pauseReason: String? = null,
+    // When the running batch began, for the time left in its header. Null while none runs.
+    val runClock: RunClock? = null
 ) {
     val selectionBusy: Boolean get() = isLoading || isCompressing || isSavingCopies
     /** Videos a stopped run still has to do. */
@@ -257,39 +257,18 @@ data class BatchCompressorUiState(
         selectionBusy || batchStarting || (fromShare && (hasUnsavedCopies || stoppedRun != null))
 
     val highQualityRetryCount: Int get() = highQualityRetryCandidates.size
-    val doneCount: Int get() = items.count { it.status == BatchItemStatus.Done || it.status == BatchItemStatus.Replaced || it.status == BatchItemStatus.SavedCopy }
-    val failedCount: Int get() = items.count { it.status == BatchItemStatus.Failed }
-    val skippedCount: Int get() = items.count { it.status == BatchItemStatus.Skipped || it.isAlreadyCompressed }
-    val cancelledCount: Int get() = items.count { it.terminalResult == BatchTerminalResult.CANCELLED }
-    val compressibleCount: Int get() = items.count { !it.isAlreadyCompressed && it.status != BatchItemStatus.Skipped }
+    /** Videos a new run would work on, whatever an earlier run made of them. */
+    val compressibleCount: Int get() = items.count { !it.isAlreadyCompressed }
     val activeIndex: Int get() = items.indexOfFirst { it.status == BatchItemStatus.Compressing }
     val activeItem: BatchVideoItem? get() = items.getOrNull(activeIndex)
     val hasOutputs: Boolean get() = items.any { it.outputPath != null }
     val totalOriginalBytes: Long get() = items.sumOf { it.originalSize }
-    val totalOutputBytes: Long get() = items.sumOf { it.outputSize }
-    val totalCurrentOutputBytes: Long get() = items.sumOf { if (it.outputSize > 0L) it.outputSize else it.currentOutputSize }
-    val totalTargetOutputBytes: Long get() = items.sumOf { it.targetOutputSize }
-    val terminalAccounting: BatchTerminalAccountingSummary
-        get() = BatchTerminalAccounting.summarize(
-            items.mapNotNull { item ->
-                item.terminalResult?.let { terminal ->
-                    BatchTerminalAccountingEntry(terminal, item.originalSize, item.outputSize)
-                }
-            }
-        )
-    val realCompressionCount: Int get() = terminalAccounting.realCompressionCount
-    val nonCompressionCount: Int get() = terminalAccounting.nonCompressionCount
-    val totalSavedBytes: Long get() = terminalAccounting.totalBytesSaved
     // Real compressions whose original was replaced. The rest are copies: their reduction frees nothing.
     val originalsReplacedCount: Int
         get() = items.count { it.status == BatchItemStatus.Replaced && it.terminalResult?.countsAsRealCompression == true }
     // Items that reached a terminal state, over all items. An encoder's fraction is not completion.
     val currentBatchProgress: Float get() = ItemProgressModel.batchFraction(items)
     val formattedTotalOriginal: String get() = formatFileSize(totalOriginalBytes)
-    val formattedTotalOutput: String get() = formatFileSize(totalOutputBytes)
-    val formattedTotalCurrentOutput: String get() = formatFileSize(totalCurrentOutputBytes)
-    val formattedTotalTargetOutput: String get() = formatFileSize(totalTargetOutputBytes)
-    val formattedTotalSaved: String get() = formatFileSize(totalSavedBytes)
 
     internal fun highQualityRetrySelection(): BatchCompressorUiState? {
         if (selectionBusy) return null
@@ -324,6 +303,10 @@ data class BatchCompressorUiState(
         }
         return retry.copy(
             items = merged,
+            // Over every row on the screen, not only the few that were tried again.
+            batchMetrics = retry.batchMetrics?.copy(
+                tally = BatchTally.of(merged), originalsReplacedCount = copy(items = merged).originalsReplacedCount
+            ),
             qualityPreset = qualityPreset,
             frameRateOption = frameRateOption,
             replaceOriginals = replaceOriginals,
@@ -655,6 +638,11 @@ class BatchCompressorViewModel internal constructor(
         // so the size prediction, not a quality measurement, kept the original. The sentence says
         // how that rung stood (passed or only marginal) and on how many windows.
         val sizeGateBasis: String? get() = sizeGate?.takeIf { it.keepsOriginal }?.let(KeepOriginalMessages::sizeGateBasis)
+
+        // The original is kept and nothing measured says why: neither a size prediction at a
+        // measured ratio nor the learned latch. Whatever heuristic proposed it is not an outcome.
+        val keptWithoutMeasurement: Boolean
+            get() = preferRemux && sizeGate?.keepsOriginal != true && !remuxWasEvidencePreferred
     }
 
     private data class EncodeAttemptResult(
@@ -1145,7 +1133,7 @@ class BatchCompressorViewModel internal constructor(
         if (start == BatchStart.HIGH_QUALITY_COPIES && current.highQualityRetryCandidates.isEmpty()) return
         if (start == BatchStart.RESUME && (current.stoppedRun == null || current.remainingCount == 0)) return
         if (start == BatchStart.NEW && current.compressibleCount == 0) {
-            _uiState.update { it.copy(statusMessage = "All selected videos already look compressed by Compressor, so nothing was recompressed.") }
+            _uiState.update { it.copy(statusMessage = "This app already compressed every selected video, so there is nothing to do.") }
             return
         }
 
@@ -1251,6 +1239,7 @@ class BatchCompressorViewModel internal constructor(
         var diagnosticDecisionReason: String? = null
         var diagnosticSourceAlreadyEfficient = false
         var diagnosticEvidencePreferredRemux = false
+        var diagnosticKeptWithoutMeasurement = false
         // The plan, kept so the failure handler can still retain the original when the stream
         // copy that should carry it turns out impossible.
         var diagnosticPlan: PerceptualLosslessPlan? = null
@@ -1398,6 +1387,7 @@ class BatchCompressorViewModel internal constructor(
             ?.let { DiagLog.i("CompressorBatch", "cleared leftover normalised copies; bytes=$it") }
         resetItemsForRun(quality, codec, frameRate, onlyRemaining = resumed != null)
         val alreadyDone = if (resumed == null) 0 else _uiState.value.items.count { !it.isAlreadyCompressed && it.terminalResult != null }
+        _uiState.update { it.copy(runClock = RunClock(android.os.SystemClock.elapsedRealtime(), doneBefore = alreadyDone)) }
 
         // Package, version, build commit, Android user id, and profile kind are resolved inside
         // start() from the context + BuildConfig so every record self-identifies its environment.
@@ -1698,7 +1688,8 @@ class BatchCompressorViewModel internal constructor(
                             verificationReport = null,
                             metrics = null,
                             terminalResult = null,
-                            message = null
+                            message = null,
+                            measuredQuality = null
                         )
                     }
                 }
@@ -1708,26 +1699,20 @@ class BatchCompressorViewModel internal constructor(
 
     private fun publishBatchFinished(batchStartedAt: Long) {
         _uiState.update {
-            val accounting = it.terminalAccounting
             val metrics = BatchMetricsSummary(
                 totalElapsedMs = System.currentTimeMillis() - batchStartedAt,
                 totalCooldownMs = it.items.sumOf { item -> item.metrics?.cooldownMs ?: 0L },
-                processedCount = accounting.processedCount,
-                realCompressionCount = accounting.realCompressionCount,
-                nonCompressionCount = accounting.nonCompressionCount,
-                failedCount = accounting.failedCount,
-                skippedCount = accounting.skippedCount,
-                cancelledCount = accounting.cancelledCount,
-                totalSavedBytes = accounting.totalBytesSaved,
+                tally = BatchTally.of(it.items),
                 originalsReplacedCount = it.originalsReplacedCount,
                 backupsKept = it.backupBeforeReplace
             )
             it.copy(
                 isCompressing = false,
                 pauseReason = null,
+                runClock = null,
                 batchMetrics = metrics,
                 highQualityRetryCandidates = highQualityRetryCandidatesFor(it),
-                statusMessage = BatchEndNotice.finished(it.doneCount, accounting.realCompressionCount, accounting.totalBytesSaved),
+                statusMessage = BatchEndNotice.finished(it.items),
                 // Every row whose badge is an alarm, not only failed encodes: a replacement that left
                 // an original at risk must not be findable only by scrolling to its row.
                 errorMessage = BatchEndNotice.warning(it.items)
@@ -1766,23 +1751,17 @@ class BatchCompressorViewModel internal constructor(
                 }
             }
             val stopped = state.copy(items = rows)
-            val accounting = stopped.terminalAccounting
             val left = stopped.remainingCount
             stopped.copy(
                 isCompressing = false,
                 pauseReason = null,
+                runClock = null,
                 // The copies of a High Quality retry are an extra on a run that is over: not one to go on with.
                 stoppedRun = if (left > 0 && !run.copiesOnly) StoppedRun(batchId, cause) else null,
                 batchMetrics = BatchMetricsSummary(
                     totalElapsedMs = System.currentTimeMillis() - run.batchStartedAt,
                     totalCooldownMs = rows.sumOf { item -> item.metrics?.cooldownMs ?: 0L },
-                    processedCount = accounting.processedCount,
-                    realCompressionCount = accounting.realCompressionCount,
-                    nonCompressionCount = accounting.nonCompressionCount,
-                    failedCount = accounting.failedCount,
-                    skippedCount = accounting.skippedCount,
-                    cancelledCount = accounting.cancelledCount,
-                    totalSavedBytes = accounting.totalBytesSaved,
+                    tally = BatchTally.of(rows),
                     originalsReplacedCount = stopped.originalsReplacedCount,
                     backupsKept = state.backupBeforeReplace
                 ),
@@ -1965,7 +1944,7 @@ class BatchCompressorViewModel internal constructor(
                     // Media3 cannot read this file (or its copy) and nothing was measured. Say so
                     // in the record, and send the item through the encode-failure path ("re-encode
                     // could not be verified"), which never starts an encode, rather than a
-                    // keep-original that would read "already efficient": nothing established that.
+                    // keep-original that would say something about the file: nothing was established.
                     measured.copy(
                         preferRemux = false,
                         remuxReason = null,
@@ -2006,6 +1985,7 @@ class BatchCompressorViewModel internal constructor(
         s.diagnosticPlan = perceptualPlan
         s.diagnosticSourceAlreadyEfficient = perceptualPlan?.remuxWasSourceEfficient == true
         s.diagnosticEvidencePreferredRemux = perceptualPlan?.remuxWasEvidencePreferred == true
+        s.diagnosticKeptWithoutMeasurement = perceptualPlan?.keptWithoutMeasurement == true
         if (perceptualPlan?.skipReason != null) {
             skipWouldDegrade(s, perceptualPlan)
             return false
@@ -2210,7 +2190,8 @@ class BatchCompressorViewModel internal constructor(
                 currentOutputSize = 0L,
                 targetOutputSize = 0L,
                 terminalResult = BatchTerminalResult.SKIPPED_WOULD_DEGRADE,
-                message = skipReason
+                measuredQuality = MeasuredQuality.closestTry(plan.rungEvidence),
+                message = MeasuredQuality.whyKept(BatchQualityBitratePolicy.sourceBitsPerPixelPerFrame(s.item.toSourceInfo()))
             )
         }
     }
@@ -2250,9 +2231,8 @@ class BatchCompressorViewModel internal constructor(
         // a muxer that cannot carry them, turning a merely-wasteful encode into an outright
         // failure. Nothing is re-encoded, copied, or replaced here.
         val skipMessage =
-            "Already efficient for ${run.quality.label}: this video's bitrate is already at or " +
-                "below the quality floor for its resolution, so re-encoding could not make it " +
-                "smaller. Original kept unchanged."
+            "This video's bitrate is already at or below the lowest ${run.quality.label} uses for its " +
+                "resolution, so re-encoding could not make it smaller."
         DiagLog.i(
             "CompressorBatch",
             "doomed-encode skip; job=${diagnosticJobId(item)}; mode=${run.quality.label}; " +
@@ -2347,6 +2327,7 @@ class BatchCompressorViewModel internal constructor(
                 outputSize = item.originalSize,
                 preEncodeSourceAlreadyEfficient = plan.remuxWasSourceEfficient,
                 preEncodeEvidencePreferredRemux = plan.remuxWasEvidencePreferred,
+                keptWithoutMeasurement = plan.keptWithoutMeasurement,
                 retainedOriginalNoOutput = true
             )
         )
@@ -3302,11 +3283,8 @@ class BatchCompressorViewModel internal constructor(
                 outputPath = null,
                 outputSize = 0L,
                 terminalResult = certTerminal,
-                message = if (certMeasured) {
-                    "Skipped: $certReason — original left untouched."
-                } else {
-                    "Kept original: $certReason — original left untouched."
-                }
+                measuredQuality = if (certMeasured) MeasuredQuality.rejectedCopy(s.certificationWindows) else null,
+                message = SizeText.discardedCopy(item.originalSize, s.outputSize, certReason)
             )
         }
         return CertStep.ENDED
@@ -3644,6 +3622,7 @@ class BatchCompressorViewModel internal constructor(
                 outputSize = outputSize,
                 preEncodeSourceAlreadyEfficient = s.diagnosticSourceAlreadyEfficient,
                 preEncodeEvidencePreferredRemux = s.diagnosticEvidencePreferredRemux,
+                keptWithoutMeasurement = s.diagnosticKeptWithoutMeasurement,
                 encoderFailed = s.diagnosticEncoderFailed,
                 acceptAnyVerifiedSaving = run.exhaustivePerceptualLossless
             )
@@ -3755,6 +3734,7 @@ class BatchCompressorViewModel internal constructor(
                     verificationReport = verification,
                     metrics = metrics,
                     terminalResult = terminal,
+                    measuredQuality = if (s.pixelCertifiedThisRun) MeasuredQuality.certified(s.certificationWindows) else null,
                     message = completionMessage(
                         it,
                         s.effectiveQuality,
@@ -4036,8 +4016,8 @@ class BatchCompressorViewModel internal constructor(
      * requested, an MP4-family container, and a source readable now. When any guard fails, this
      * returns false and the caller writes the verified stream copy exactly as before.
      *
-     * The label does not change: the terminal is still UNEXPECTED_REMUX ("Kept original —
-     * re-encode could not be verified"), never "already efficient", and nothing counts as
+     * The label does not change: the terminal is still UNEXPECTED_REMUX ("Original kept: the
+     * re-encode could not be verified"), never ALREADY_HIGHLY_OPTIMIZED, and nothing counts as
      * compression.
      *
      * @return true when the original was retained and the item is fully recorded.
@@ -4102,6 +4082,7 @@ class BatchCompressorViewModel internal constructor(
                 outputSize = item.originalSize,
                 preEncodeSourceAlreadyEfficient = plan.remuxWasSourceEfficient,
                 preEncodeEvidencePreferredRemux = plan.remuxWasEvidencePreferred,
+                keptWithoutMeasurement = plan.keptWithoutMeasurement,
                 encoderFailed = evidence.encoderFailed,
                 retainedOriginalNoOutput = true,
                 retainedAfterFailedAttempt = afterFailedAttempt
@@ -4178,8 +4159,7 @@ class BatchCompressorViewModel internal constructor(
                     cooldownMs = 0L
                 ),
                 message = if (afterFailedAttempt) {
-                    "Kept original — the Perceptually Lossless re-encode could not be verified " +
-                        "(${evidence.fallbackReason}). No copy was written; your original is untouched."
+                    SizeText.discardedCopy(item.originalSize, evidence.candidateBytes, evidence.fallbackReason)
                 } else {
                     "Kept original, no copy written: Perceptually Lossless had already decided not to " +
                         "re-encode this video, and its container cannot be stream-copied to MP4. Your " +

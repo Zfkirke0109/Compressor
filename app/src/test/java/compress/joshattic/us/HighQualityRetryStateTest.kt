@@ -76,6 +76,21 @@ class HighQualityRetryStateTest {
     }
 
     @Test
+    fun theTotalsAfterARetryAreThoseOfEveryRowOnTheScreen() {
+        val replaced = row("replaced").copy(status = BatchItemStatus.Replaced, outputSize = 42_000_000, terminalResult = BatchTerminalResult.TRANSCODED_SMALLER)
+        val kept = row("kept").copy(status = BatchItemStatus.Done, terminalResult = BatchTerminalResult.ALREADY_HIGHLY_OPTIMIZED)
+        val pl = BatchCompressorUiState(items = listOf(replaced, kept), highQualityRetryCandidates = listOf(kept.sourceUri), deviceProfile = "test")
+        val retry = requireNotNull(pl.highQualityRetrySelection())
+        val copied = retry.items.single().copy(status = BatchItemStatus.Done, outputPath = "/cache/hq.mp4", outputSize = 30_000_000,
+            terminalResult = BatchTerminalResult.LOSSY_SMALLER)
+        val ended = retry.copy(items = listOf(copied), batchMetrics = BatchMetricsSummary(60_000L, 0L, BatchTally.of(listOf(copied))))
+        val shown = requireNotNull(pl.withHighQualityRetryResults(ended).batchMetrics)
+        assertEquals(BatchTally.of(listOf(replaced, copied)), shown.tally)
+        // One original was replaced before the retry, so only the new copy still takes up room of its own.
+        assertTrue(shown.summaryLines.toString(), shown.summaryLines.any { it.startsWith("Not free space yet: 1 of 2 compressed files is a copy beside its original") })
+    }
+
+    @Test
     fun aSourceFpsCopyRetryRestoresTheOtherOutputsAndTheUsersSettingsOnEveryExit() {
         val winner = row("certified").copy(status = BatchItemStatus.Done, outputPath = "/cache/verified.mp4",
             outputSize = 42_000_000, terminalResult = BatchTerminalResult.TRANSCODED_SMALLER)
